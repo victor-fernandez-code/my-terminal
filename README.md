@@ -54,7 +54,7 @@ Options:
       --no-bundled     Don't install anything from packages/
       --no-fonts       Don't install the bundled Nerd Font
       --no-desktop     Don't change desktop settings (GNOME middle-click paste)
-      --no-git         Don't touch ~/.gitconfig (delta as git's pager)
+      --no-git         Don't touch ~/.gitconfig / lazygit's config (delta as pager)
   -h, --help           Show this help
 ```
 
@@ -66,7 +66,7 @@ Options:
 | `./setup-terminal.sh --no-chsh` | Keep bash as the login shell (e.g. a shared server) |
 | `./setup-terminal.sh --no-fonts` | Remote server over SSH: the font belongs on the machine you SSH *from* |
 | `./setup-terminal.sh --no-desktop` | Leave GNOME's settings alone (keep middle-click paste as it is) |
-| `./setup-terminal.sh --no-git` | Install delta/lazygit but don't touch `~/.gitconfig` |
+| `./setup-terminal.sh --no-git` | Install delta/lazygit but don't touch `~/.gitconfig` or lazygit's config |
 
 ---
 
@@ -142,7 +142,7 @@ packages/
 | 3 | `~/.zshrc` | Comments out `promptinit` / `prompt adam1` (the default zsh theme on some distros, which overrides Starship) |
 | 4 | `~/.config/starship.toml` | Writes the prompt config |
 | 5 | login shell | `chsh -s $(which zsh)` if you aren't on zsh already (skip with `--no-chsh`). If it fails, e.g. a wrong password, it warns and carries on |
-| 6 | `~/.gitconfig` | Sets **delta** as git's pager plus `merge.conflictStyle zdiff3` ([details](#git-lg-lazygit-and-delta)). Only keys you haven't set yourself. Skip with `--no-git` |
+| 6 | `~/.gitconfig`, `~/.config/lazygit/config.yml` | Sets **delta** as git's pager plus `merge.conflictStyle zdiff3`, and makes **lazygit** use delta too ([details](#git-lg-lazygit-and-delta)). Only keys / files you haven't set up yourself. Skip with `--no-git` |
 | 7 | GNOME settings | **Only on GNOME**: turns on middle-click paste (`gsettings set org.gnome.desktop.interface gtk-enable-primary-paste true`), which recent GNOME versions ship turned off. Skip with `--no-desktop` |
 
 **Backups**: before changing an existing file it saves a copy as `<file>.bak.YYYYMMDD-HHMMSS`, e.g. `~/.zshrc.bak.20261128-232643`.
@@ -358,12 +358,13 @@ Password:
 Shell changed.
   ✓ login shell → /usr/bin/zsh (log out and back in to apply)
 
-==> Git config (~/.gitconfig)
+==> Git config (~/.gitconfig + lazygit)
   ✓ core.pager = delta
   ✓ interactive.diffFilter = delta --color-only
   ✓ delta.navigate = true
   ✓ delta.line-numbers = true
   ✓ merge.conflictStyle = zdiff3
+  ✓ created ~/.config/lazygit/config.yml
 
 ==> Desktop settings
   ✓ middle-click paste enabled (gtk-enable-primary-paste: false → true)
@@ -421,12 +422,13 @@ $ ./setup-terminal.sh
 Password: chsh: PAM: Authentication failure
   ! chsh failed — run it yourself later: chsh -s /usr/bin/zsh
 
-==> Git config (~/.gitconfig)
+==> Git config (~/.gitconfig + lazygit)
   ✓ core.pager = delta
   ✓ interactive.diffFilter = delta --color-only
   ✓ delta.navigate = true
   ✓ delta.line-numbers = true
   ✓ merge.conflictStyle = zdiff3
+  ✓ created ~/.config/lazygit/config.yml
 
 ==> Desktop settings
   ✓ not a GNOME session — nothing to change
@@ -532,12 +534,13 @@ $ ./setup-terminal.sh --dry-run
 ==> Login shell
   ✓ already zsh (/usr/bin/zsh)
 
-==> Git config (~/.gitconfig)
+==> Git config (~/.gitconfig + lazygit)
   [dry-run] git config --global core.pager delta
   [dry-run] git config --global interactive.diffFilter delta --color-only
   [dry-run] git config --global delta.navigate true
   [dry-run] git config --global delta.line-numbers true
   [dry-run] git config --global merge.conflictStyle zdiff3
+  [dry-run] would create ~/.config/lazygit/config.yml
 
 ==> Desktop settings
   ✓ middle-click paste already enabled
@@ -571,8 +574,9 @@ $ ./setup-terminal.sh
 ==> Starship prompt (~/.config/starship.toml)
   ✓ ~/.config/starship.toml already up to date
 ...
-==> Git config (~/.gitconfig)
+==> Git config (~/.gitconfig + lazygit)
   ✓ delta already configured as git's pager
+  ✓ ~/.config/lazygit/config.yml already up to date
 ```
 
 ### The prompt
@@ -723,6 +727,38 @@ $ git -c delta.side-by-side=true diff       # two columns, just this once
 $ git log -p --follow setup-terminal.sh     # history of a file, with highlighted diffs
 ```
 
+**Inside lazygit, too.** By default lazygit shows git's plain red/green diff. The script writes `~/.config/lazygit/config.yml` so its diff panel uses delta as well, with **two renderers you cycle with `|`**:
+
+```yaml
+# Managed by setup-terminal.sh — re-run the script to regenerate (a backup is kept).
+# Delete the first line if you want to customize this file: the script then leaves it alone.
+git:
+  diffRenderers:            # press | in lazygit to cycle between them
+    - name: delta           # side by side only when the diff panel is wide enough
+      command: delta --{{colorScheme}} --paging=never {{if gt .width 160}}--side-by-side{{end}}
+    - name: git default
+      type: rawGit
+```
+
+- `--{{colorScheme}}`: lazygit passes `--dark` or `--light` according to your terminal background.
+- `{{if gt .width 160}}--side-by-side{{end}}`: two columns **only** when the diff panel is wider than 160 columns (a maximized window); otherwise a single column.
+- `|` switches to git's raw diff and back.
+- If you already have your own `config.yml`, the script leaves it alone. Add the `git.diffRenderers` block above to it yourself (details in [lazygit's docs](https://github.com/jesseduffield/lazygit/blob/master/docs/Custom_DiffRenderers.md)).
+
+What delta's output looks like (here without colors; in the terminal the code is highlighted and the changed part of each line stands out):
+
+```text
+Δ a.py
+────────────────────────────────────────────
+─────┐
+• 1: │
+─────┘
+  1 ⋮    │def f(x):
+  2 ⋮    │    return x + 1
+    ⋮  1 │def f(x, y=2):
+    ⋮  2 │    return x + y
+```
+
 The script also sets `merge.conflictStyle zdiff3`, so conflict markers include the **common ancestor**. You can see what both sides changed *from*:
 
 ```text
@@ -863,6 +899,7 @@ gsettings reset org.gnome.desktop.interface gtk-enable-primary-paste   # GNOME d
 for k in core.pager interactive.diffFilter delta.navigate delta.line-numbers merge.conflictStyle; do
   git config --global --unset "$k"                                  # git back to its default pager
 done                                                              # (or restore ~/.gitconfig.bak.<timestamp>)
+rm ~/.config/lazygit/config.yml                                   # lazygit back to git's plain diff
 sudo dnf remove bat eza fzf ripgrep fd-find zoxide git-delta lazygit   # Fedora (or: sudo apt remove ...)
 ```
 

@@ -72,7 +72,7 @@ Options:
       --no-bundled     Don't install anything from packages/
       --no-fonts       Don't install the bundled Nerd Font
       --no-desktop     Don't change desktop settings (GNOME middle-click paste)
-      --no-git         Don't touch ~/.gitconfig (delta as git's pager)
+      --no-git         Don't touch ~/.gitconfig / lazygit's config (delta as pager)
   -h, --help           Show this help
 EOF
 }
@@ -543,7 +543,7 @@ change_shell() {
 
 # ---------- 6. git: delta as pager ----------
 configure_git() {
-  step "Git config (~/.gitconfig)"
+  step "Git config (~/.gitconfig + lazygit)"
   if ((!DO_GIT)); then warn "Skipped (--no-git)"; return; fi
   if ! command -v git >/dev/null; then warn "git not installed — skipped"; return; fi
   if ! command -v delta >/dev/null && ! { ((${#REPO_INSTALL[@]})) && in_list git-delta "${REPO_INSTALL[@]}"; }; then
@@ -581,6 +581,38 @@ configure_git() {
     fi
   done
   ((changed || kept)) || ok "delta already configured as git's pager"
+  configure_lazygit
+}
+
+# lazygit shows git's raw diff unless told otherwise: make it use delta too.
+LAZYGIT_MARK='# Managed by setup-terminal.sh'
+lazygit_config() {
+  cat <<'EOF'
+# Managed by setup-terminal.sh — re-run the script to regenerate (a backup is kept).
+# Delete the first line if you want to customize this file: the script then leaves it alone.
+git:
+  diffRenderers:            # press | in lazygit to cycle between them
+    - name: delta           # side by side only when the diff panel is wide enough
+      command: delta --{{colorScheme}} --paging=never {{if gt .width 160}}--side-by-side{{end}}
+    - name: git default
+      type: rawGit
+EOF
+}
+
+configure_lazygit() {
+  local target="${XDG_CONFIG_HOME:-$HOME/.config}/lazygit/config.yml" tmp
+  if ! command -v lazygit >/dev/null && ! { ((${#REPO_INSTALL[@]})) && in_list lazygit "${REPO_INSTALL[@]}"; } &&
+     ! [[ -f $PKG_DIR/lazygit-x86_64-linux.tar.gz ]]; then
+    return
+  fi
+  # lazygit creates an empty config.yml on first launch: that one isn't "yours".
+  if [[ -f $target ]] && grep -q '[^[:space:]]' "$target" && [[ $(head -1 "$target") != "$LAZYGIT_MARK"* ]]; then
+    warn "$(tilde "$target") is your own file — left as is (see the README to add delta to it)"
+    return
+  fi
+  tmp=$(mktemp)
+  lazygit_config >"$tmp"
+  apply_file "$target" "$tmp"
 }
 
 # ---------- 7. desktop settings (GNOME) ----------
