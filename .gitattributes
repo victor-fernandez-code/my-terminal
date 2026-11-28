@@ -1,0 +1,7 @@
+# Scripts must keep LF endings (WSL users may clone from Windows).
+*.sh        text eol=lf
+packages/SHA256SUMS text eol=lf
+packages/VERSIONS   text eol=lf
+# Bundled archives: never touch them (checksums must match).
+*.tar.gz    binary
+*.tar.xz    binary

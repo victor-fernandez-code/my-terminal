@@ -1,96 +1,233 @@
-# 🐧 WSL Dev Setup Cheatsheet
+# 🐚 my-terminal
 
-My terminal setup for Ubuntu on WSL (also works on plain Ubuntu/Debian): **zsh + Starship + modern CLI tools**.
+My terminal setup in a single script: **zsh + Starship + modern CLI tools** (bat, eza, fzf, ripgrep, fd, zoxide, lazydocker) **+ JetBrainsMono Nerd Font**, for **Fedora** and **Ubuntu/Debian**.
 
-> Tested on Ubuntu 24.04+ (WSL2). Older releases may not ship `eza` or a recent enough `fzf` in apt.
+`setup-terminal.sh` detects the distro and installs:
+
+- what the distro has from its **own repositories** (`dnf` / `apt`), and
+- what it doesn't have (Starship, lazydocker, the Nerd Font) from the **[`packages/`](packages/) folder of this repo**, which keeps the official release files with verified checksums.
+
+It **never downloads anything from the web** (no `curl | sh`, no GitHub releases), so it works behind corporate proxies and in restricted networks. Setting up a new machine is just `git clone` + `./setup-terminal.sh`.
+
+- [Quick start](#-quick-start)
+- [What gets installed](#-what-gets-installed)
+- [What gets configured](#%EF%B8%8F-what-gets-configured)
+- [Example output](#-example-output)
+- [Using the tools](#-using-the-tools)
+- [Updating the bundled packages](#-updating-the-bundled-packages)
+- [Troubleshooting](#-troubleshooting)
 
 ---
 
-## ⚡ Quick install
+## ⚡ Quick start
 
 ```bash
-# 1. Base packages + modern CLI tools
-sudo apt update && sudo apt upgrade -y
-sudo apt install -y build-essential curl wget unzip git zsh starship \
-  bat eza fzf ripgrep fd-find zoxide
+git clone https://github.com/victor-fernandez-code/my-terminal.git
+cd my-terminal
 
-# 2. Make zsh the default shell
-chsh -s "$(which zsh)"
+./setup-terminal.sh --dry-run   # 1. preview: shows what it would do, changes nothing
+./setup-terminal.sh             # 2. apply (asks for your sudo password for dnf/apt, and your password for chsh)
+exec zsh                        # 3. load the new config
+```
 
-# 3. Aliases + tool init (append to ~/.zshrc)
-cat >> ~/.zshrc << 'EOF'
+Then **select "JetBrainsMono Nerd Font"** in your terminal's font settings so the icons render (on WSL, [see here](#squares--instead-of-icons)).
 
-# --- Modern CLI tools ---
-alias ls='eza --icons'
-alias ll='eza -la --icons --git'
-alias cat='batcat --paging=never'
-alias fd='fdfind'
-eval "$(zoxide init zsh)"
-source <(fzf --zsh)
+Run it **as your normal user, not with `sudo`**: it calls `sudo` itself for the package step, and everything else goes into your `$HOME`.
+
+It's **safe to re-run**. Files that are already up to date aren't touched, and changed files get a backup first.
+
+### Options
+
+```text
+$ ./setup-terminal.sh --help
+Usage: setup-terminal.sh [options]
+
+Sets up zsh + Starship + bat, eza, fzf, ripgrep, fd, zoxide, lazydocker and
+the JetBrainsMono Nerd Font, using dnf (Fedora) / apt (Ubuntu/Debian) and the
+bundled packages/ folder. Nothing is downloaded from the web.
+
+Options:
+  -n, --dry-run        Show what would be done, change nothing
+      --no-chsh        Don't change the login shell to zsh
+      --no-icons       Config without Nerd Font glyphs (and don't install the font)
+      --skip-packages  Don't install dnf/apt packages (no sudo needed)
+      --no-bundled     Don't install anything from packages/
+      --no-fonts       Don't install the bundled Nerd Font
+  -h, --help           Show this help
+```
+
+| Example | When to use it |
+|---|---|
+| `./setup-terminal.sh -n` | See what would change (shows a diff of `~/.zshrc` and `starship.toml`) |
+| `./setup-terminal.sh --skip-packages` | **No `sudo`, or no network at all**: installs only the bundled packages + config, all into `$HOME` |
+| `./setup-terminal.sh --no-icons` | A terminal where you can't change the font: plain-text prompt, no font install |
+| `./setup-terminal.sh --no-chsh` | Keep bash as the login shell (e.g. a shared server) |
+| `./setup-terminal.sh --no-fonts` | Remote server over SSH: the font belongs on the machine you SSH *from* |
+
+---
+
+## 📦 What gets installed
+
+### From the distro repositories (`dnf install` / `apt-get install`)
+
+Packages that are already installed are skipped.
+
+| Tool | Package | Replaces | What for |
+|---|---|---|---|
+| **zsh** | `zsh` | bash | The shell |
+| **git** | `git` | — | Needed for the git info in the prompt and in `ll` |
+| **bat** | `bat` | `cat` | Syntax highlighting, line numbers, git change markers |
+| **eza** | `eza` | `ls` | Colors, icons and git status per file |
+| **fzf** | `fzf` | — | Fuzzy finder for history, files and folders |
+| **ripgrep** | `ripgrep` | `grep` | Very fast recursive search that respects `.gitignore` |
+| **fd** | `fd-find` | `find` | Simple, fast file search |
+| **zoxide** | `zoxide` | `cd` | `z <part of a name>` jumps to directories you've visited |
+| xz, fontconfig | `xz` / `xz-utils`, `fontconfig` | — | To unpack and register the font (normally already present) |
+
+The script also asks the repositories for `starship` first, and only falls back to the bundled copy if the distro doesn't have it.
+
+If your repository is missing a package (e.g. `eza` on Ubuntu 22.04), the script reports it with `!` and moves on, and that tool's alias is simply not created.
+
+### From `packages/` (bundled in this repo, installed without network)
+
+| Tool | Version | Installed to | What for |
+|---|---|---|---|
+| **Starship** | v1.27.0 | `~/.local/bin/starship` | The prompt (not in the Fedora 44 / Ubuntu 24.04 repos) |
+| **lazydocker** | v0.25.2 | `~/.local/bin/lazydocker` | Docker "Desktop" in the terminal (`lzd`) |
+| **JetBrainsMono Nerd Font** | v3.5.1 | `~/.local/share/fonts/JetBrainsMonoNerdFont/` | The terminal font with icons (Regular/Bold/Italic/BoldItalic, normal + `Mono`) |
+
+How it works:
+- **No root needed.** Everything goes into your `$HOME`.
+- **Checksums first.** Before installing, it checks every file against [`packages/SHA256SUMS`](packages/SHA256SUMS) and **stops** if anything doesn't match, i.e. a corrupted or tampered file.
+- **Existing installs are respected.** If the tool is already installed somewhere else (e.g. `/usr/bin/starship` from a distro package), it uses that one and installs nothing. If `~/.local/bin/<tool>` exists but differs from the bundled version, it replaces it so the machine matches the repo.
+- **x86_64 only.** On other architectures the binaries are skipped (the font installs anyway).
+
+```text
+packages/
+├── starship-x86_64-linux.tar.gz      # official starship-x86_64-unknown-linux-musl.tar.gz (static, any glibc)
+├── lazydocker-x86_64-linux.tar.gz    # official lazydocker_<ver>_Linux_x86_64.tar.gz
+├── JetBrainsMono-NerdFont.tar.xz     # official JetBrainsMono.tar.xz from nerd-fonts
+├── LICENSE-starship                  # ISC (lazydocker MIT and font OFL ship inside their archives)
+├── SHA256SUMS                        # checked by setup-terminal.sh before installing
+├── VERSIONS                          # version + upstream URL of each file
+└── update-packages.sh                # re-downloads them (on a machine with internet)
+```
+
+### Distro differences (handled automatically)
+
+| | Fedora | Ubuntu / Debian |
+|---|---|---|
+| Package manager | `dnf` | `apt-get` |
+| bat command | `bat` | `batcat` → aliased as `bat` and `cat` |
+| fd command | `fd` | `fdfind` → aliased as `fd` |
+| fzf key bindings | `fzf --zsh` (fzf ≥ 0.48) | Ubuntu 24.04 ships fzf 0.44, so it loads `/usr/share/doc/fzf/examples/key-bindings.zsh` instead |
+| Versions tested | Fedora 44: eza 0.23, bat 0.26, fzf 0.75, rg 15.2, fd 10.5, zoxide 0.9.8 | Ubuntu 24.04: eza 0.18, bat 0.24, fzf 0.44, rg 14.1, fd 9.0, zoxide 0.9.3 |
+
+---
+
+## ⚙️ What gets configured
+
+| Step | File | What it does |
+|---|---|---|
+| 1 | `~/.local/bin/`, `~/.local/share/fonts/` | Bundled binaries and font (see above), plus `fc-cache -f` to register the font |
+| 2 | `~/.zshrc` | Adds a **managed block** between `# >>> my-terminal >>>` and `# <<< my-terminal <<<` at the end of the file. Re-running replaces that block and leaves the rest of the file alone |
+| 3 | `~/.zshrc` | Comments out `promptinit` / `prompt adam1` (the default zsh theme on some distros, which overrides Starship) |
+| 4 | `~/.config/starship.toml` | Writes the prompt config |
+| 5 | login shell | `chsh -s $(which zsh)` if you aren't on zsh already (skip with `--no-chsh`). If it fails, e.g. a wrong password, it warns and carries on |
+
+**Backups**: before changing an existing file it saves a copy as `<file>.bak.YYYYMMDD-HHMMSS`, e.g. `~/.zshrc.bak.20261128-232643`.
+
+### The block added to `~/.zshrc`
+
+Every alias/init only runs **if the tool is installed**, so the same `.zshrc` works on any machine.
+
+```zsh
+# >>> my-terminal >>>
+# Managed by setup-terminal.sh — re-run the script to update; edits inside this block are overwritten.
+
+# --- PATH ---
+[[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || export PATH="$HOME/.local/bin:$PATH"
+
+# --- History ---
+HISTFILE=~/.zsh_history
+HISTSIZE=10000
+SAVEHIST=10000
+setopt share_history hist_ignore_all_dups inc_append_history
+
+# --- Completion & keys ---
+bindkey -e
+autoload -Uz compinit && compinit
+zstyle ':completion:*' menu select
+zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
+
+# --- Modern CLI tools (each alias only if the tool is installed) ---
+if command -v eza >/dev/null; then
+  alias ls='eza --icons'
+  alias ll='eza -la --icons --git'
+fi
+if command -v batcat >/dev/null; then        # Debian/Ubuntu package name
+  alias bat='batcat'
+  alias cat='batcat --paging=never'
+elif command -v bat >/dev/null; then
+  alias cat='bat --paging=never'
+fi
+if command -v fdfind >/dev/null && ! command -v fd >/dev/null; then
+  alias fd='fdfind'                          # Debian/Ubuntu package name
+fi
+command -v zoxide >/dev/null && eval "$(zoxide init zsh)"
+if command -v fzf >/dev/null; then
+  if fzf --zsh >/dev/null 2>&1; then
+    source <(fzf --zsh)
+  else                                       # fzf < 0.48 (e.g. Ubuntu 24.04)
+    for f in /usr/share/doc/fzf/examples/key-bindings.zsh /usr/share/fzf/shell/key-bindings.zsh; do
+      [[ -r $f ]] && { source "$f"; break; }
+    done
+  fi
+fi
+
+# --- Docker ---
+alias d='docker'
+alias dc='docker compose'
+alias dcu='docker compose up -d'
+alias dcd='docker compose down'
+alias dcl='docker compose logs -f'
+alias dps='docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"'
+command -v lazydocker >/dev/null && alias lzd='lazydocker'
 
 # --- Prompt (keep this LAST) ---
-eval "$(starship init zsh)"
-EOF
-
-# 4. Reload
-exec zsh
+command -v starship >/dev/null && eval "$(starship init zsh)"
+# <<< my-terminal <<<
 ```
 
-Then add the [Starship config](#-starship-prompt) and set up [Windows Terminal](#-windows-terminal).
+> [!TIP]
+> Put your own customizations **outside** the block (above it), because the script overwrites anything inside the block. The block always goes **at the end** so that Starship initializes last.
 
-### 🎩 Fedora variant
+With `--no-icons`, `ls`/`ll` drop the `--icons` flag.
 
-```bash
-sudo dnf install -y zsh eza fzf fd-find zoxide bat
-chsh -s "$(which zsh)"
+### `~/.config/starship.toml`
 
-# Starship & lazydocker are not in Fedora repos → install to ~/.local/bin
-mkdir -p ~/.local/bin
-curl -sS https://starship.rs/install.sh | sh -s -- -y -b ~/.local/bin
-```
+Single-line prompt: **hostname** + **current folder only** + git branch & status + running compose containers + Node/Python versions + duration of slow commands.
 
-Differences vs Ubuntu: `bat` and `fd` keep their names (no `batcat`/`fdfind` aliases needed), and `~/.local/bin` must be in `PATH` (`export PATH="$HOME/.local/bin:$PATH"` at the top of `~/.zshrc`).
-Nerd Font on Linux desktop: extract it into `~/.local/share/fonts/`, run `fc-cache -f`, then pick it in your terminal's preferences.
-
----
-
-## 🪟 Windows Terminal
-
-| Setting | Where | Value |
-|---|---|---|
-| **Nerd Font** (needed for icons) | Install on **Windows** from [nerdfonts.com](https://www.nerdfonts.com/) → Settings → Ubuntu → Appearance → Font face | `JetBrainsMono Nerd Font` |
-| **Start in Linux home** instead of `/mnt/c/...` | Settings → Ubuntu → Command line | `wsl.exe -d Ubuntu --cd ~` |
-| **Color scheme** (if colors look washed out) | Settings → Ubuntu → Appearance → Color scheme | `One Half Dark` / `Campbell` |
-
-> Fonts installed inside Ubuntu do **not** affect Windows Terminal — it uses Windows fonts.
-
----
-
-## 🚀 Starship prompt
-
-Single-line prompt, no user/host, shows git branch & status, language versions and slow-command duration.
-
-```
-~/projects/my-project/src  main !2 ?1 🐍 v3.12.3 (.venv) 3s ❯
-```
-
-Create `~/.config/starship.toml`:
-
-```bash
-mkdir -p ~/.config
-cat > ~/.config/starship.toml << 'EOF'
+```toml
+# Managed by setup-terminal.sh — re-run the script to regenerate (a backup is kept).
 add_newline = false
-format = "$directory$git_branch$git_state$git_status$nodejs$python$cmd_duration$character"
+command_timeout = 1000
+format = "$hostname$directory$git_branch$git_state$git_status${custom.compose}$nodejs$python$cmd_duration$character"
+
+[hostname]
+ssh_only = false          # always show it, not only over SSH
+format = "[$ssh_symbol$hostname]($style) "
+style = "bold green"
 
 [directory]
 style = "bold cyan"
-truncation_length = 0     # 0 = always show the full path
+truncation_length = 1     # only the current folder, not the full path
 truncate_to_repo = false
 read_only = " 🔒"
 
 [git_branch]
 format = "[$symbol$branch]($style) "
-symbol = " "            # use "on " if you don't have a Nerd Font
+symbol = " "             # Nerd Font glyph; "on " with --no-icons
 style = "bold purple"
 
 [git_status]
@@ -105,6 +242,7 @@ style = "bold yellow"
 
 [nodejs]
 format = "[$symbol($version)]($style) "
+symbol = " "             # Nerd Font glyph; "node " with --no-icons
 style = "bold green"
 
 [python]
@@ -119,65 +257,8 @@ style = "bold yellow"
 [character]
 success_symbol = "[❯](bold green)"
 error_symbol = "[❯](bold red)"
-EOF
-```
 
-### Prompt legend
-
-| Symbol | Meaning |
-|---|---|
-| `!2` | 2 modified files |
-| `?1` | 1 untracked file |
-| `+3` | 3 staged files |
-| `⇡1` / `⇣1` | commits ahead / behind remote |
-| `🐍 v3.x` | Python project detected (`pyproject.toml`, `requirements.txt`, `*.py`…) |
-| `3s` | last command took > 2s |
-| `❯` green / red | last command succeeded / failed |
-
-> 🔍 `starship explain` tells you what every part of the prompt is.
-
----
-
-## 🧰 CLI tools cheatsheet
-
-| Command | Replaces | Try it |
-|---|---|---|
-| `ls` / `ll` → **eza** | `ls` | `ll` shows permissions, size and **git status per file** |
-| `cat` → **bat** | `cat` | Syntax highlighting, line numbers, git change markers |
-| `rg` → **ripgrep** | `grep` | `rg "import"` · `rg "def " -t py` (respects `.gitignore`) |
-| `fd` → **fd-find** | `find` | `fd compose` · `fd -e py` |
-| `z` → **zoxide** | `cd` | `z myproj` → jumps to `~/projects/my-project` (learns as you `cd`) |
-| **fzf** | — | Fuzzy finder, see shortcuts below |
-
-### fzf shortcuts
-
-| Keys | Action |
-|---|---|
-| `Ctrl + R` | Fuzzy search command history ⭐ |
-| `Ctrl + T` | Find a file and paste its path |
-| `Alt + C` | Find a folder and `cd` into it |
-
----
-
-## 🐳 Docker
-
-### Aliases (`~/.zshrc`)
-
-```bash
-alias d='docker'
-alias dc='docker compose'
-alias dcu='docker compose up -d'
-alias dcd='docker compose down'
-alias dcl='docker compose logs -f'
-alias dps='docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"'
-alias lzd='lazydocker'
-```
-
-### Running compose containers in the prompt
-
-Shows `🐳 3 up` when you're in a folder with a compose file and its containers are running. Add to `starship.toml` and put `${custom.compose}` after `$git_status` in `format`:
-
-```toml
+# Running containers of the compose project in the current folder: "🐳 3 up"
 [custom.compose]
 detect_files = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"]
 command = 'n=$(docker compose ps -q 2>/dev/null | wc -l); [ "$n" -gt 0 ] && echo "$n up"'
@@ -186,16 +267,303 @@ format = "([🐳 $output]($style) )"
 style = "bold blue"
 ```
 
-> Runs `docker compose ps` on each prompt in those folders (~100–300 ms). Add `command_timeout = 1000` at the top if you get timeout warnings.
+---
 
-### lazydocker — Docker Desktop in your terminal
+## 🖥 Example output
 
-```bash
-# Download the Linux_x86_64 tarball from GitHub releases (or via browser if a proxy blocks it)
-TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/jesseduffield/lazydocker/releases/latest | sed 's#.*/tag/v##')
-curl -fsSL "https://github.com/jesseduffield/lazydocker/releases/download/v${TAG}/lazydocker_${TAG}_Linux_x86_64.tar.gz" \
-  | tar -xz -C ~/.local/bin lazydocker
+The script outputs below are from real test runs (clean Fedora 44 / Ubuntu 24.04 containers and my machine). Only the user name and the host name were adjusted. The prompt, `ll` and `dps` samples further down are illustrative.
+
+### First run on a clean Fedora 44
+
+```text
+$ ./setup-terminal.sh
+
+==> Detecting system
+  ✓ Detected Fedora Linux 44 → using dnf
+
+==> Packages (from dnf repositories only)
+  ✓ starship not in repos → using the bundled copy (next step)
+  ✓ xz already installed
+  → installing: zsh git bat eza fzf ripgrep fd-find zoxide fontconfig
+  ✓ installed: zsh git bat eza fzf ripgrep fd-find zoxide fontconfig
+
+==> Bundled packages (from ~/my-terminal/packages, no download)
+  ✓ checksums verified (packages/SHA256SUMS)
+  ✓ installed starship v1.27.0 → ~/.local/bin/starship
+  ✓ installed lazydocker v0.25.2 → ~/.local/bin/lazydocker
+  ✓ installed JetBrainsMono Nerd Font v3.5.1 → ~/.local/share/fonts/JetBrainsMonoNerdFont (8 fonts)
+  ✓ font cache refreshed (fc-cache)
+  ✓ pick "JetBrainsMono Nerd Font" in your terminal's font settings
+
+==> zsh config (~/.zshrc)
+  ✓ updated ~/.zshrc (backup: ~/.zshrc.bak.20261128-222736)
+
+==> Starship prompt (~/.config/starship.toml)
+  ✓ created ~/.config/starship.toml
+
+==> Login shell
+Password:
+Shell changed.
+  ✓ login shell → /usr/bin/zsh (log out and back in to apply)
+
+==> Summary
+  ✓ zsh        zsh 5.9 (x86_64-redhat-linux-gnu)
+  ✓ starship   starship 1.27.0
+  ✓ eza        v0.23.5 [+git]
+  ✓ bat        bat 0.26.1
+  ✓ fzf        0.75.0 (Fedora)
+  ✓ rg         ripgrep 15.2.0
+  ✓ fd         fd 10.5.2
+  ✓ zoxide     zoxide 0.9.8
+  ✓ git        git version 2.56.1
+  ✓ lazydocker Version: 0.25.2
+  ✓ font       JetBrainsMono Nerd Font v3.5.1
+
+Done. Open a new terminal or run: exec zsh
+Icons need your terminal to use a Nerd Font: select "JetBrainsMono Nerd Font" (or re-run with --no-icons).
 ```
+
+### First run on Ubuntu 24.04
+
+```text
+$ ./setup-terminal.sh
+
+==> Detecting system
+  ✓ Detected Ubuntu 24.04.5 LTS → using apt
+
+==> Packages (from apt repositories only)
+  ✓ starship not in repos → using the bundled copy (next step)
+  → installing: zsh git bat eza fzf ripgrep fd-find zoxide xz-utils fontconfig
+  ✓ installed: zsh git bat eza fzf ripgrep fd-find zoxide xz-utils fontconfig
+
+==> Bundled packages (from ~/my-terminal/packages, no download)
+  ✓ checksums verified (packages/SHA256SUMS)
+  ✓ installed starship v1.27.0 → ~/.local/bin/starship
+  ✓ installed lazydocker v0.25.2 → ~/.local/bin/lazydocker
+  ✓ installed JetBrainsMono Nerd Font v3.5.1 → ~/.local/share/fonts/JetBrainsMonoNerdFont (8 fonts)
+  ✓ font cache refreshed (fc-cache)
+  ✓ pick "JetBrainsMono Nerd Font" in your terminal's font settings
+
+==> zsh config (~/.zshrc)
+  ✓ created ~/.zshrc
+
+==> Starship prompt (~/.config/starship.toml)
+  ✓ created ~/.config/starship.toml
+
+==> Login shell
+Password: chsh: PAM: Authentication failure
+  ! chsh failed — run it yourself later: chsh -s /usr/bin/zsh
+
+==> Summary
+  ✓ zsh        zsh 5.9 (x86_64-ubuntu-linux-gnu)
+  ✓ starship   starship 1.27.0
+  ✓ eza        v0.18.2 [+git]
+  ✓ bat        bat 0.24.0
+  ✓ fzf        0.44.1 (debian)
+  ✓ rg         ripgrep 14.1.0
+  ✓ fd         fdfind 9.0.0
+  ✓ zoxide     zoxide 0.9.3
+  ✓ git        git version 2.43.0
+  ✓ lazydocker Version: 0.25.2
+  ✓ font       JetBrainsMono Nerd Font v3.5.1
+
+Done. Open a new terminal or run: exec zsh
+Icons need your terminal to use a Nerd Font: select "JetBrainsMono Nerd Font" (or re-run with --no-icons).
+```
+
+(This run shows the `chsh` failure path: a wrong password only produces a warning.)
+
+### Without network or sudo (`--skip-packages`)
+
+Tested in a container with `--network=none`:
+
+```text
+$ ./setup-terminal.sh --skip-packages --no-chsh
+...
+==> Packages (from dnf repositories only)
+  ! Skipped (--skip-packages)
+
+==> Bundled packages (from ~/my-terminal/packages, no download)
+  ✓ checksums verified (packages/SHA256SUMS)
+  ✓ installed starship v1.27.0 → ~/.local/bin/starship
+  ✓ installed lazydocker v0.25.2 → ~/.local/bin/lazydocker
+  ✓ installed JetBrainsMono Nerd Font v3.5.1 → ~/.local/share/fonts/JetBrainsMonoNerdFont (8 fonts)
+  ! fc-cache not found (fontconfig) — the font is copied but not registered yet
+...
+```
+
+### A bundled file doesn't match its checksum
+
+Nothing is installed:
+
+```text
+==> Bundled packages (from ~/my-terminal/packages, no download)
+starship-x86_64-linux.tar.gz: FAILED
+lazydocker-x86_64-linux.tar.gz: OK
+JetBrainsMono-NerdFont.tar.xz: OK
+sha256sum: WARNING: 1 computed checksum did NOT match
+✗ Bundled packages failed the checksum check (packages/SHA256SUMS).
+```
+
+### Dry run on a machine that's already set up
+
+`starship` and `lazydocker` are already in `~/.local/bin` (identical to the bundled ones), while `ripgrep` and the font are still missing:
+
+```text
+$ ./setup-terminal.sh --dry-run
+
+==> Detecting system
+  ✓ Detected Fedora Linux 44 (Workstation Edition) → using dnf
+
+==> Packages (from dnf repositories only)
+  ✓ zsh already installed
+  ✓ git already installed
+  ✓ bat already installed
+  ✓ eza already installed
+  ✓ fzf already installed
+  ✓ fd-find already installed
+  ✓ zoxide already installed
+  ✓ starship not in repos → using the bundled copy (next step)
+  ✓ xz already installed
+  ✓ fontconfig already installed
+  → installing: ripgrep
+  [dry-run] sudo dnf install -y -q ripgrep
+
+==> Bundled packages (from ~/projects/my-terminal/packages, no download)
+  ✓ checksums verified (packages/SHA256SUMS)
+  ✓ starship v1.27.0 already installed (~/.local/bin/starship)
+  ✓ lazydocker v0.25.2 already installed (~/.local/bin/lazydocker)
+  [dry-run] would install JetBrainsMono Nerd Font v3.5.1 → ~/.local/share/fonts/JetBrainsMonoNerdFont
+  ✓ pick "JetBrainsMono Nerd Font" in your terminal's font settings
+
+==> zsh config (~/.zshrc)
+  [dry-run] would update ~/.zshrc (backup → ~/.zshrc.bak.20261128-233944)
+      @@ -31,3 +31,59 @@
+      ...diff of the managed block...
+
+==> Starship prompt (~/.config/starship.toml)
+  [dry-run] would update ~/.config/starship.toml (backup → ~/.config/starship.toml.bak.20261128-233944)
+      ...
+
+==> Login shell
+  ✓ already zsh (/usr/bin/zsh)
+
+==> Summary
+  ...
+  ✗ rg         not installed
+  ✓ lazydocker Version: 0.25.2
+  ✗ font       JetBrainsMono Nerd Font not installed
+
+Dry run — nothing was changed.
+```
+
+### Re-running (nothing to do)
+
+```text
+$ ./setup-terminal.sh
+...
+==> Bundled packages (from ~/my-terminal/packages, no download)
+  ✓ checksums verified (packages/SHA256SUMS)
+  ✓ starship v1.27.0 already installed (~/.local/bin/starship)
+  ✓ lazydocker v0.25.2 already installed (~/.local/bin/lazydocker)
+  ✓ JetBrainsMono Nerd Font v3.5.1 already installed (~/.local/share/fonts/JetBrainsMonoNerdFont)
+
+==> zsh config (~/.zshrc)
+  ✓ ~/.zshrc already up to date
+
+==> Starship prompt (~/.config/starship.toml)
+  ✓ ~/.config/starship.toml already up to date
+```
+
+### The prompt
+
+```text
+fedora my-terminal  main ?1 ❯                  # clean command, 1 untracked file
+fedora packages  main !1?1 3s ❯                # 1 modified, 1 untracked, last command took 3s and failed (red ❯)
+fedora api  main 🐳 3 up 🐍 v3.12.3 (.venv) ❯    # compose project with 3 containers up, Python venv active
+🌐 prod-web-01 ~ ❯                                # over SSH: the 🌐 marks a remote host
+```
+
+| Part | Meaning |
+|---|---|
+| `fedora` | Hostname (green), always shown; prefixed with `🌐` in SSH sessions |
+| `my-terminal` | Current folder only (cyan), `~` in your home; ` 🔒` if read-only |
+| `!2` | 2 modified files |
+| `?1` | 1 untracked file |
+| `+3` | 3 staged files |
+| `⇡1` / `⇣1` | commits ahead / behind the remote |
+| `🐳 3 up` | 3 running containers of the `compose.yml` in this folder |
+| `🐍 v3.x (.venv)` | Python project detected, with the active virtualenv |
+| `3s` | last command took > 2 s |
+| `❯` green / red | last command succeeded / failed |
+
+> 🔍 `starship explain` tells you what each part of the prompt is.
+
+---
+
+## 🧰 Using the tools
+
+### File listing, viewing and search
+
+| Command | Example | Output |
+|---|---|---|
+| `ls` → **eza** | `ls` | Colors and icons per file type |
+| `ll` → **eza** | `ll` | Permissions, size, date and **git status per file** (see below) |
+| `cat` → **bat** | `cat setup-terminal.sh` | Syntax highlighting, line numbers, git `+`/`~` markers |
+| `rg` → **ripgrep** | `rg "pipefail"` · `rg "def " -t py` · `rg -i todo` | Matching lines with file:line, skipping `.gitignore`d files |
+| `fd` → **fd** | `fd compose` · `fd -e sh` · `fd -H .env` | Paths whose name matches (`-H` includes hidden files) |
+| `z` → **zoxide** | `z term` · `zi` (interactive) | Jumps to the most-used dir matching `term` |
+
+```text
+$ ll
+drwxr-xr-x@    - -I .git
+.rw-r--r--@  11k -- LICENSE
+drwxr-xr-x@    - -N packages
+.rw-r--r--@  19k -M README.md            ← git column: M = modified, N = new, I = ignored
+.rwxr-xr-x@  17k -N setup-terminal.sh
+
+$ rg -n "pipefail" setup-terminal.sh
+12:set -euo pipefail
+
+$ fd -e sh
+packages/update-packages.sh
+setup-terminal.sh
+
+$ z term          # after you've cd'd into ~/projects/my-terminal at least once
+~/projects/my-terminal
+```
+
+> `cat` is aliased to `bat --paging=never`. Use `\cat file` or `command cat file` if you need the real `cat` (e.g. to copy raw text).
+
+### fzf shortcuts
+
+| Keys | Action |
+|---|---|
+| `Ctrl + R` | Fuzzy search through command history ⭐ |
+| `Ctrl + T` | Find a file and paste its path into the command line |
+| `Alt + C` | Find a folder and `cd` into it |
+| `vim **<Tab>` | Fuzzy completion of paths in any command (fzf ≥ 0.48) |
+
+### Docker aliases
+
+| Alias | Command |
+|---|---|
+| `d` | `docker` |
+| `dc` | `docker compose` |
+| `dcu` | `docker compose up -d` |
+| `dcd` | `docker compose down` |
+| `dcl` | `docker compose logs -f` |
+| `dps` | `docker ps` as a table: name, status, ports |
+| `lzd` | `lazydocker` |
+
+```text
+$ dps
+NAMES        STATUS          PORTS
+api-db-1     Up 2 hours      0.0.0.0:5432->5432/tcp
+api-web-1    Up 2 hours      0.0.0.0:8000->8000/tcp
+```
+
+### lazydocker (`lzd`)
 
 | Key | Action |
 |---|---|
@@ -205,50 +573,103 @@ curl -fsSL "https://github.com/jesseduffield/lazydocker/releases/download/v${TAG
 | `r` / `s` / `d` | Restart / stop / remove |
 | `q` | Quit |
 
+### zsh basics included
+
+- **History**: 10,000 entries, shared between open terminals, no duplicates.
+- **Completion**: `Tab` opens a menu you can move through with the arrow keys, and matching is case-insensitive (`cd doc<Tab>` → `Documents`).
+- **Keys**: emacs mode (`Ctrl+A`/`Ctrl+E` go to the start/end of the line, `Ctrl+W` deletes a word).
+
+---
+
+## 🔄 Updating the bundled packages
+
+Run this on a machine **with** internet access. It downloads the latest official releases, checks each against the checksum the project publishes, and rewrites `packages/` (`SHA256SUMS`, `VERSIONS`):
+
+```bash
+packages/update-packages.sh                          # latest versions
+STARSHIP_VERSION=v1.27.0 packages/update-packages.sh # pin one (also LAZYDOCKER_VERSION, NERDFONTS_VERSION)
+git add packages && git commit -m "Update bundled packages"
+```
+
+```text
+$ packages/update-packages.sh
+==> starship v1.27.0
+  ✓ starship.tar.gz verified (10c8eb4cb3b761d9bf59ea828444c2dab36c900b7d69a69e08814b286969df89)
+==> lazydocker v0.25.2
+  ✓ lazydocker.tar.gz verified (0d9dbfc26068b218e7ed84b104748cadc6e3cf733c0afd35465306fb39b9523c)
+==> JetBrainsMono Nerd Font v3.5.1
+  ✓ font.tar.xz verified (04d5e8f903693f9dd13e16f867e994834e681eb3c72c0d337a770dcda09010cf)
+
+# name        version   source (generated by update-packages.sh on 2026-11-28)
+starship      v1.27.0   https://github.com/starship/starship/releases/download/v1.27.0/starship-x86_64-unknown-linux-musl.tar.gz
+lazydocker    v0.25.2   https://github.com/jesseduffield/lazydocker/releases/download/v0.25.2/lazydocker_0.25.2_Linux_x86_64.tar.gz
+nerd-font     v3.5.1    https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/JetBrainsMono.tar.xz
+
+Done. Review with 'git status' and commit packages/.
+```
+
+Then on each machine: `git pull && ./setup-terminal.sh`. Re-running replaces the binaries in `~/.local/bin` with the new versions.
+
+Each update adds about 17 MB to the git history. To add another tool that isn't in dnf/apt, add it to `update-packages.sh` (download + checksum) and to `install_bundled` in `setup-terminal.sh`.
+
 ---
 
 ## 🧯 Troubleshooting
 
-### Prompt still shows `user@host` on two lines
-That's zsh's `adam1` theme overriding Starship. Disable it and make sure Starship is initialized **last**:
+### Squares `□` instead of icons
+The terminal isn't using the Nerd Font. The script installs it, but **you have to select it** in your terminal's font settings: **JetBrainsMono Nerd Font**. Use **JetBrainsMono Nerd Font Mono** if your terminal wants strictly monospaced fonts.
+
+- **Linux desktop** (GNOME Terminal, Ptyxis, Konsole…): Preferences → Profile → Font. If it isn't listed yet, run `fc-cache -f` or log out and back in.
+- **WSL / Windows Terminal**: Windows Terminal only uses fonts **installed on Windows**. The script prints the command to open the folder:
+  ```bash
+  explorer.exe "$(wslpath -w ~/.local/share/fonts/JetBrainsMonoNerdFont)"
+  ```
+  Select the `.ttf` files → right-click → **Install**, then go to Settings → Ubuntu → Appearance → Font face → `JetBrainsMono Nerd Font`.
+- **Over SSH**: the font has to be on the machine you connect **from**, not on the server.
+- Can't change the font? Re-run with `./setup-terminal.sh --no-icons --skip-packages`.
+
+### The prompt doesn't change
+- `command -v starship` prints nothing → open a new terminal (`~/.local/bin` is added to `PATH` by the zsh block), or check the `Bundled packages` step in the script output.
+- It still shows `user@host` on two lines → re-run the script, which disables `promptinit`/`adam1`. If you initialize Starship elsewhere in your `.zshrc`, remove that line: the managed block already does it, and it does it last.
+
+### `!` package not available
+That package isn't in your configured repositories, so the script skips it and doesn't set its alias. Check with `dnf info <pkg>` / `apt-cache policy <pkg>`. On Ubuntu, `eza` and recent tools are in **universe** (`sudo add-apt-repository universe`).
+
+### `✗ Bundled packages failed the checksum check`
+A file in `packages/` doesn't match `SHA256SUMS`. Check `git status` / `git diff --stat packages/`, then restore it with `git checkout -- packages/` (or clone again if the download came out truncated). Don't edit `SHA256SUMS` by hand: regenerate everything with `packages/update-packages.sh`.
+
+### `apt` / `dnf` fails behind a proxy
+Configure the proxy for the package manager, not just the shell:
+- apt: `/etc/apt/apt.conf.d/95proxy` → `Acquire::http::Proxy "http://proxy:8080";`
+- dnf: `/etc/dnf/dnf.conf` → `proxy=http://proxy:8080`
+
+If the proxy does TLS inspection (SSL errors in `apt`, `git`, `npm`…), install the company's root CA:
 
 ```bash
-sed -i 's/^promptinit/# promptinit/; s/^prompt adam1/# prompt adam1/' ~/.zshrc
-sed -i '/starship init zsh/d' ~/.zshrc
-printf '\neval "$(starship init zsh)"\n' >> ~/.zshrc
-exec zsh
+# Ubuntu/Debian
+sudo cp company-root-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates
+# Fedora
+sudo cp company-root-ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust
 ```
 
-> ⚠️ Run `echo '...' >> ~/.zshrc` commands **in the terminal** — don't paste them inside the file.
+Without any access to the repositories, `./setup-terminal.sh --skip-packages` still installs Starship, lazydocker, the font and the config.
 
-### Installer scripts fail downloading from GitHub (corporate proxy)
-`curl` exit code `22` / `56` from `github.com/.../releases/...` usually means the proxy is blocking or cutting GitHub release downloads. **Prefer apt** (`sudo apt install starship`) — Ubuntu mirrors are rarely blocked.
-
-### SSL certificate errors with `curl` / `npm` / `git`
-Corporate proxy doing TLS inspection. Add the company root CA:
-
+### Undo
 ```bash
-sudo cp company-root-ca.crt /usr/local/share/ca-certificates/
-sudo update-ca-certificates
-```
+# Restore the previous config from the most recent backups
+cp ~/.zshrc.bak.<timestamp> ~/.zshrc
+cp ~/.config/starship.toml.bak.<timestamp> ~/.config/starship.toml
+# or just delete the managed block in ~/.zshrc (from "# >>> my-terminal >>>" to "# <<< my-terminal <<<")
 
-### Squares instead of icons
-Missing Nerd Font in Windows Terminal (see [Windows Terminal](#-windows-terminal)).
+rm ~/.local/bin/starship ~/.local/bin/lazydocker                  # bundled binaries
+rm -r ~/.local/share/fonts/JetBrainsMonoNerdFont && fc-cache -f   # bundled font
+chsh -s /bin/bash                                                 # back to bash
+sudo dnf remove bat eza fzf ripgrep fd-find zoxide                # Fedora (or: sudo apt remove ...)
+```
 
 ---
 
-## 💡 WSL tips
+Tested on **Fedora 44** and **Ubuntu 24.04** (clean containers, as root and as a user with `sudo`, also with no network). The script needs `bash`, coreutils, `tar`, `awk` and the distro's package manager.
 
-- **Keep projects in `~/`**, never in `/mnt/c/...` — the Windows filesystem is *very* slow from WSL (git, npm, builds).
-- Access Linux files from Windows Explorer: `\\wsl$\Ubuntu\home\<user>`
-- **Use VS Code from Windows** with the *WSL* extension: run `code .` from Ubuntu. Better than running Linux GUI editors.
-- **Linux GUI apps (WSLg)** work, but Electron apps (Bruno, etc.) can have **click offset issues** with Windows display scaling > 100%. Try `--ozone-platform=wayland` or `--force-device-scale-factor=1`.
-- **Reclaim disk space** — the WSL virtual disk grows but never shrinks on its own. In PowerShell:
-  ```powershell
-  wsl --shutdown
-  wsl --manage Ubuntu --set-sparse true
-  ```
-- **Snap** apps bundle their own libs (big) and keep old revisions. Limit them:
-  ```bash
-  sudo snap set system refresh.retain=2
-  ```
+### Licenses
+Bundled third-party software keeps its own license: Starship, ISC ([`packages/LICENSE-starship`](packages/LICENSE-starship)); lazydocker, MIT (`LICENSE` inside its archive); JetBrainsMono Nerd Font, SIL OFL 1.1 (`OFL.txt` inside the archive, also installed next to the fonts).
