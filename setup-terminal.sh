@@ -18,8 +18,12 @@ DO_PACKAGES=1
 DO_BUNDLED=1
 DO_FONTS=1
 DO_DESKTOP=1
+DO_GIT=1
 
-PACKAGES=(zsh git bat eza fzf ripgrep fd-find zoxide starship)
+PACKAGES=(zsh git bat eza fzf ripgrep fd-find zoxide git-delta starship lazygit)
+# Taken from the repos when they have them, otherwise from packages/:
+FALLBACK_BUNDLED=(starship lazygit)
+REPO_INSTALL=()   # filled by install_packages, so the bundled step knows what dnf/apt will provide
 MARK_BEGIN='# >>> my-terminal >>>'
 MARK_END='# <<< my-terminal <<<'
 ZSHRC="${ZDOTDIR:-$HOME}/.zshrc"
@@ -68,6 +72,7 @@ Options:
       --no-bundled     Don't install anything from packages/
       --no-fonts       Don't install the bundled Nerd Font
       --no-desktop     Don't change desktop settings (GNOME middle-click paste)
+      --no-git         Don't touch ~/.gitconfig (delta as git's pager)
   -h, --help           Show this help
 EOF
 }
@@ -81,6 +86,7 @@ while (($#)); do
     --no-bundled)     DO_BUNDLED=0 ;;
     --no-fonts)       DO_FONTS=0 ;;
     --no-desktop)     DO_DESKTOP=0 ;;
+    --no-git)         DO_GIT=0 ;;
     -h|--help)        usage; exit 0 ;;
     *)                usage >&2; die "Unknown option: $1" ;;
   esac
@@ -148,8 +154,8 @@ install_packages() {
   for pkg in "${PACKAGES[@]}"; do
     if pkg_installed "$pkg"; then
       ok "$pkg already installed"
-    elif [[ $pkg == starship ]] && command -v starship >/dev/null; then
-      ok "starship already installed ($(tilde "$(command -v starship)"))"   # e.g. the bundled copy
+    elif in_list "$pkg" "${FALLBACK_BUNDLED[@]}" && command -v "$pkg" >/dev/null; then
+      ok "$pkg already installed ($(tilde "$(command -v "$pkg")"))"   # e.g. the bundled copy
     else
       not_installed+=("$pkg")
     fi
@@ -168,15 +174,14 @@ install_packages() {
   for pkg in "${not_installed[@]}"; do
     if [[ $available == *" $pkg "* ]]; then
       to_install+=("$pkg")
-    elif [[ $pkg == starship ]] && ((DO_BUNDLED)) && [[ -f $PKG_DIR/starship-x86_64-linux.tar.gz ]]; then
-      ok "starship not in repos → using the bundled copy (next step)"
-    elif [[ $pkg == starship ]] && command -v starship >/dev/null; then
-      ok "starship not in repos, but found at $(tilde "$(command -v starship)")"
+    elif in_list "$pkg" "${FALLBACK_BUNDLED[@]}" && ((DO_BUNDLED)) && [[ -f $PKG_DIR/$pkg-x86_64-linux.tar.gz ]]; then
+      ok "$pkg not in repos → using the bundled copy (next step)"
     else
       missing+=("$pkg")
     fi
   done
 
+  REPO_INSTALL=("${to_install[@]}")
   if ((${#to_install[@]})); then
     printf '  → installing: %s\n' "${to_install[*]}"
     if [[ $DISTRO == fedora ]]; then
@@ -192,6 +197,7 @@ install_packages() {
 }
 
 # ---------- 2. bundled packages (packages/ folder, offline) ----------
+in_list() { local x=$1 y; shift; for y in "$@"; do [[ $y == "$x" ]] && return 0; done; return 1; }
 bundle_version() { awk -v n="$1" '$1 == n {print $2}' "$PKG_DIR/VERSIONS" 2>/dev/null || true; }
 same_file() { [[ -f $1 && -f $2 && "$(sha256sum <"$1")" == "$(sha256sum <"$2")" ]]; }
 
@@ -210,6 +216,7 @@ install_bundled() {
   if [[ $(uname -m) == x86_64 ]]; then
     install_bin starship   starship-x86_64-linux.tar.gz   starship
     install_bin lazydocker lazydocker-x86_64-linux.tar.gz lazydocker
+    install_bin lazygit    lazygit-x86_64-linux.tar.gz    lazygit
   else
     warn "bundled binaries are x86_64 only — this machine is $(uname -m), skipped"
   fi
@@ -225,6 +232,10 @@ install_bin() {  # name archive member-in-archive
   local name=$1 archive=$PKG_DIR/$2 member=$3 target=$BIN_DIR/$1 ver current tmp
   ver=$(bundle_version "$name")
   current=$(command -v "$name" || true)
+  if ((${#REPO_INSTALL[@]})) && in_list "$name" "${REPO_INSTALL[@]}"; then
+    ok "$name: comes from the repositories (previous step), bundled $ver not needed"
+    return
+  fi
   if [[ -n $current && $current != "$target" ]]; then
     ok "$name: using the one already at $(tilde "$current") (bundled $ver not needed)"
     return
@@ -341,6 +352,9 @@ if command -v fzf >/dev/null; then
     done
   fi
 fi
+
+# --- Git ---
+command -v lazygit >/dev/null && alias lg='lazygit'
 
 # --- Docker ---
 alias d='docker'
@@ -527,7 +541,49 @@ change_shell() {
   fi
 }
 
-# ---------- 6. desktop settings (GNOME) ----------
+# ---------- 6. git: delta as pager ----------
+configure_git() {
+  step "Git config (~/.gitconfig)"
+  if ((!DO_GIT)); then warn "Skipped (--no-git)"; return; fi
+  if ! command -v git >/dev/null; then warn "git not installed — skipped"; return; fi
+  if ! command -v delta >/dev/null && ! { ((${#REPO_INSTALL[@]})) && in_list git-delta "${REPO_INSTALL[@]}"; }; then
+    warn "delta not installed — git keeps its default pager"; return
+  fi
+
+  # zdiff3 conflict markers need git >= 2.35 (Ubuntu 22.04 has 2.34): fall back to diff3.
+  local conflict=zdiff3 gitver
+  gitver=$(git version | awk '{print $3}')
+  [[ $(printf '%s\n' 2.35 "$gitver" | sort -V | head -1) == 2.35 ]] || conflict=diff3
+
+  local -a settings=(
+    core.pager             delta                 # git diff/show/log -p/blame go through delta
+    interactive.diffFilter "delta --color-only"  # also git add -p
+    delta.navigate         true                  # n / N jump between files
+    delta.line-numbers     true
+    merge.conflictStyle    "$conflict"           # conflicts also show the common ancestor
+  )
+  local i key want have changed=0 kept=0
+  for ((i = 0; i < ${#settings[@]}; i += 2)); do
+    key=${settings[i]} want=${settings[i+1]}
+    have=$(git config --global --get "$key" || true)
+    if [[ $have == "$want" ]]; then
+      continue
+    elif [[ -n $have ]]; then
+      warn "$key is already '$have' — left as is (to use mine: git config --global $key '$want')"; kept=1
+    else
+      if ((!changed && !DRY_RUN)) && [[ -f $HOME/.gitconfig ]]; then
+        cp -p "$HOME/.gitconfig" "$HOME/.gitconfig.bak.$STAMP"
+        ok "backup: $(tilde "$HOME/.gitconfig.bak.$STAMP")"
+      fi
+      run git config --global "$key" "$want"
+      ((DRY_RUN)) || ok "$key = $want"
+      changed=1
+    fi
+  done
+  ((changed || kept)) || ok "delta already configured as git's pager"
+}
+
+# ---------- 7. desktop settings (GNOME) ----------
 configure_desktop() {
   step "Desktop settings"
   if ((!DO_DESKTOP)); then warn "Skipped (--no-desktop)"; return; fi
@@ -553,12 +609,15 @@ configure_desktop() {
 summary() {
   step "Summary"
   local tool bin
-  for tool in zsh starship eza bat fzf rg fd zoxide git lazydocker; do
+  for tool in zsh starship eza bat fzf rg fd zoxide git delta lazygit lazydocker; do
     bin=$tool
     [[ $tool == bat ]] && ! command -v bat >/dev/null && command -v batcat >/dev/null && bin=batcat
     [[ $tool == fd ]] && ! command -v fd >/dev/null && command -v fdfind >/dev/null && bin=fdfind
     if command -v "$bin" >/dev/null; then
-      printf '  %s✓%s %-10s %s\n' "$G" "$N" "$tool" "$("$bin" --version 2>/dev/null | grep -m1 -E "[0-9]+\.[0-9]+")"
+      local v
+      v=$("$bin" --version 2>/dev/null | grep -m1 -E "[0-9]+\.[0-9]+" || true)
+      [[ $tool == lazygit ]] && v=$(grep -o "version=[^,]*" <<<"$v" | head -1)   # its --version is one long line
+      printf '  %s✓%s %-10s %s\n' "$G" "$N" "$tool" "$v"
     else
       printf '  %s✗%s %-10s not installed\n' "$Y" "$N" "$tool"
     fi
@@ -583,5 +642,6 @@ install_bundled
 configure_zshrc
 configure_starship
 change_shell
+configure_git
 configure_desktop
 summary

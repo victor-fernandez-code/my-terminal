@@ -1,11 +1,11 @@
 # 🐚 my-terminal
 
-My terminal setup in a single script: **zsh + Starship + modern CLI tools** (bat, eza, fzf, ripgrep, fd, zoxide, lazydocker) **+ JetBrainsMono Nerd Font**, for **Fedora** and **Ubuntu/Debian**.
+My terminal setup in a single script: **zsh + Starship + modern CLI tools** (bat, eza, fzf, ripgrep, fd, zoxide, delta, lazygit, lazydocker) **+ JetBrainsMono Nerd Font**, for **Fedora** and **Ubuntu/Debian**.
 
 `setup-terminal.sh` detects the distro and installs:
 
 - what the distro has from its **own repositories** (`dnf` / `apt`), and
-- what it doesn't have (Starship, lazydocker, the Nerd Font) from the **[`packages/`](packages/) folder of this repo**, which keeps the official release files with verified checksums.
+- what it doesn't have (Starship, lazydocker, the Nerd Font, lazygit on Ubuntu) from the **[`packages/`](packages/) folder of this repo**, which keeps the official release files with verified checksums.
 
 It **never downloads anything from the web** (no `curl | sh`, no GitHub releases), so it works behind corporate proxies and in restricted networks. Setting up a new machine is just `git clone` + `./setup-terminal.sh`.
 
@@ -54,6 +54,7 @@ Options:
       --no-bundled     Don't install anything from packages/
       --no-fonts       Don't install the bundled Nerd Font
       --no-desktop     Don't change desktop settings (GNOME middle-click paste)
+      --no-git         Don't touch ~/.gitconfig (delta as git's pager)
   -h, --help           Show this help
 ```
 
@@ -65,6 +66,7 @@ Options:
 | `./setup-terminal.sh --no-chsh` | Keep bash as the login shell (e.g. a shared server) |
 | `./setup-terminal.sh --no-fonts` | Remote server over SSH: the font belongs on the machine you SSH *from* |
 | `./setup-terminal.sh --no-desktop` | Leave GNOME's settings alone (keep middle-click paste as it is) |
+| `./setup-terminal.sh --no-git` | Install delta/lazygit but don't touch `~/.gitconfig` |
 
 ---
 
@@ -84,9 +86,11 @@ Packages that are already installed are skipped.
 | **ripgrep** | `ripgrep` | `grep` | Very fast recursive search that respects `.gitignore` |
 | **fd** | `fd-find` | `find` | Simple, fast file search |
 | **zoxide** | `zoxide` | `cd` | `z <part of a name>` jumps to directories you've visited |
+| **delta** | `git-delta` | git's pager | Readable `git diff`/`show`/`log -p`: syntax highlighting, word-level changes, line numbers |
+| **lazygit** | `lazygit` | — | Git in a TUI (`lg`): stage lines, commit, rebase, resolve conflicts. Not in Ubuntu 24.04 → bundled |
 | xz, fontconfig | `xz` / `xz-utils`, `fontconfig` | — | To unpack and register the font (normally already present) |
 
-The script also asks the repositories for `starship` first, and only falls back to the bundled copy if the distro doesn't have it.
+For `starship` and `lazygit` the script asks the repositories first, and only falls back to the bundled copies if the distro doesn't have them.
 
 If your repository is missing a package (e.g. `eza` on Ubuntu 22.04), the script reports it with `!` and moves on, and that tool's alias is simply not created.
 
@@ -96,6 +100,7 @@ If your repository is missing a package (e.g. `eza` on Ubuntu 22.04), the script
 |---|---|---|---|
 | **Starship** | v1.27.0 | `~/.local/bin/starship` | The prompt (not in the Fedora 44 / Ubuntu 24.04 repos) |
 | **lazydocker** | v0.25.2 | `~/.local/bin/lazydocker` | Docker "Desktop" in the terminal (`lzd`) |
+| **lazygit** | v0.66.3 | `~/.local/bin/lazygit` | Only where the repos don't have it (Ubuntu 24.04). On Fedora it comes from dnf |
 | **JetBrainsMono Nerd Font** | v3.5.1 | `~/.local/share/fonts/JetBrainsMonoNerdFont/` | The terminal font with icons (Regular/Bold/Italic/BoldItalic, normal + `Mono`) |
 
 How it works:
@@ -108,8 +113,9 @@ How it works:
 packages/
 ├── starship-x86_64-linux.tar.gz      # official starship-x86_64-unknown-linux-musl.tar.gz (static, any glibc)
 ├── lazydocker-x86_64-linux.tar.gz    # official lazydocker_<ver>_Linux_x86_64.tar.gz
+├── lazygit-x86_64-linux.tar.gz       # official lazygit_<ver>_linux_x86_64.tar.gz
 ├── JetBrainsMono-NerdFont.tar.xz     # official JetBrainsMono.tar.xz from nerd-fonts
-├── LICENSE-starship                  # ISC (lazydocker MIT and font OFL ship inside their archives)
+├── LICENSE-starship                  # ISC (lazydocker/lazygit MIT and font OFL ship inside their archives)
 ├── SHA256SUMS                        # checked by setup-terminal.sh before installing
 ├── VERSIONS                          # version + upstream URL of each file
 └── update-packages.sh                # re-downloads them (on a machine with internet)
@@ -136,7 +142,8 @@ packages/
 | 3 | `~/.zshrc` | Comments out `promptinit` / `prompt adam1` (the default zsh theme on some distros, which overrides Starship) |
 | 4 | `~/.config/starship.toml` | Writes the prompt config |
 | 5 | login shell | `chsh -s $(which zsh)` if you aren't on zsh already (skip with `--no-chsh`). If it fails, e.g. a wrong password, it warns and carries on |
-| 6 | GNOME settings | **Only on GNOME**: turns on middle-click paste (`gsettings set org.gnome.desktop.interface gtk-enable-primary-paste true`), which recent GNOME versions ship turned off. Skip with `--no-desktop` |
+| 6 | `~/.gitconfig` | Sets **delta** as git's pager plus `merge.conflictStyle zdiff3` ([details](#git-lg-lazygit-and-delta)). Only keys you haven't set yourself. Skip with `--no-git` |
+| 7 | GNOME settings | **Only on GNOME**: turns on middle-click paste (`gsettings set org.gnome.desktop.interface gtk-enable-primary-paste true`), which recent GNOME versions ship turned off. Skip with `--no-desktop` |
 
 **Backups**: before changing an existing file it saves a copy as `<file>.bak.YYYYMMDD-HHMMSS`, e.g. `~/.zshrc.bak.20261128-232643`.
 
@@ -201,6 +208,9 @@ if command -v fzf >/dev/null; then
     done
   fi
 fi
+
+# --- Git ---
+command -v lazygit >/dev/null && alias lg='lazygit'
 
 # --- Docker ---
 alias d='docker'
@@ -321,15 +331,18 @@ $ ./setup-terminal.sh
   ✓ Detected Fedora Linux 44 → using dnf
 
 ==> Packages (from dnf repositories only)
-  ✓ starship not in repos → using the bundled copy (next step)
   ✓ xz already installed
-  → installing: zsh git bat eza fzf ripgrep fd-find zoxide fontconfig
-  ✓ installed: zsh git bat eza fzf ripgrep fd-find zoxide fontconfig
+  … checking the repositories for: zsh git bat eza fzf ripgrep fd-find zoxide git-delta starship lazygit fontconfig
+    (dnf may refresh its metadata first — this can take a minute or two)
+  ✓ starship not in repos → using the bundled copy (next step)
+  → installing: zsh git bat eza fzf ripgrep fd-find zoxide git-delta lazygit fontconfig
+  ✓ installed: zsh git bat eza fzf ripgrep fd-find zoxide git-delta lazygit fontconfig
 
 ==> Bundled packages (from ~/my-terminal/packages, no download)
   ✓ checksums verified (packages/SHA256SUMS)
   ✓ installed starship v1.27.0 → ~/.local/bin/starship
   ✓ installed lazydocker v0.25.2 → ~/.local/bin/lazydocker
+  ✓ lazygit: comes from the repositories (previous step), bundled v0.66.3 not needed
   ✓ installed JetBrainsMono Nerd Font v3.5.1 → ~/.local/share/fonts/JetBrainsMonoNerdFont (8 fonts)
   ✓ font cache refreshed (fc-cache)
   ✓ pick "JetBrainsMono Nerd Font" in your terminal's font settings
@@ -345,6 +358,13 @@ Password:
 Shell changed.
   ✓ login shell → /usr/bin/zsh (log out and back in to apply)
 
+==> Git config (~/.gitconfig)
+  ✓ core.pager = delta
+  ✓ interactive.diffFilter = delta --color-only
+  ✓ delta.navigate = true
+  ✓ delta.line-numbers = true
+  ✓ merge.conflictStyle = zdiff3
+
 ==> Desktop settings
   ✓ middle-click paste enabled (gtk-enable-primary-paste: false → true)
 
@@ -358,6 +378,8 @@ Shell changed.
   ✓ fd         fd 10.5.2
   ✓ zoxide     zoxide 0.9.8
   ✓ git        git version 2.56.1
+  ✓ delta      delta 0.20.1
+  ✓ lazygit    version=0.66.3
   ✓ lazydocker Version: 0.25.2
   ✓ font       JetBrainsMono Nerd Font v3.5.1
 
@@ -374,14 +396,17 @@ $ ./setup-terminal.sh
   ✓ Detected Ubuntu 24.04.5 LTS → using apt
 
 ==> Packages (from apt repositories only)
+  … updating apt package lists
   ✓ starship not in repos → using the bundled copy (next step)
-  → installing: zsh git bat eza fzf ripgrep fd-find zoxide xz-utils fontconfig
-  ✓ installed: zsh git bat eza fzf ripgrep fd-find zoxide xz-utils fontconfig
+  ✓ lazygit not in repos → using the bundled copy (next step)
+  → installing: zsh git bat eza fzf ripgrep fd-find zoxide git-delta xz-utils fontconfig
+  ✓ installed: zsh git bat eza fzf ripgrep fd-find zoxide git-delta xz-utils fontconfig
 
 ==> Bundled packages (from ~/my-terminal/packages, no download)
   ✓ checksums verified (packages/SHA256SUMS)
   ✓ installed starship v1.27.0 → ~/.local/bin/starship
   ✓ installed lazydocker v0.25.2 → ~/.local/bin/lazydocker
+  ✓ installed lazygit v0.66.3 → ~/.local/bin/lazygit
   ✓ installed JetBrainsMono Nerd Font v3.5.1 → ~/.local/share/fonts/JetBrainsMonoNerdFont (8 fonts)
   ✓ font cache refreshed (fc-cache)
   ✓ pick "JetBrainsMono Nerd Font" in your terminal's font settings
@@ -396,6 +421,13 @@ $ ./setup-terminal.sh
 Password: chsh: PAM: Authentication failure
   ! chsh failed — run it yourself later: chsh -s /usr/bin/zsh
 
+==> Git config (~/.gitconfig)
+  ✓ core.pager = delta
+  ✓ interactive.diffFilter = delta --color-only
+  ✓ delta.navigate = true
+  ✓ delta.line-numbers = true
+  ✓ merge.conflictStyle = zdiff3
+
 ==> Desktop settings
   ✓ not a GNOME session — nothing to change
 
@@ -409,6 +441,8 @@ Password: chsh: PAM: Authentication failure
   ✓ fd         fdfind 9.0.0
   ✓ zoxide     zoxide 0.9.3
   ✓ git        git version 2.43.0
+  ✓ delta      delta 0.16.5
+  ✓ lazygit    version=0.66.3
   ✓ lazydocker Version: 0.25.2
   ✓ font       JetBrainsMono Nerd Font v3.5.1
 
@@ -432,6 +466,7 @@ $ ./setup-terminal.sh --skip-packages --no-chsh
   ✓ checksums verified (packages/SHA256SUMS)
   ✓ installed starship v1.27.0 → ~/.local/bin/starship
   ✓ installed lazydocker v0.25.2 → ~/.local/bin/lazydocker
+  ✓ installed lazygit v0.66.3 → ~/.local/bin/lazygit
   ✓ installed JetBrainsMono Nerd Font v3.5.1 → ~/.local/share/fonts/JetBrainsMonoNerdFont (8 fonts)
   ! fc-cache not found (fontconfig) — the font is copied but not registered yet
 ...
@@ -445,6 +480,7 @@ Nothing is installed:
 ==> Bundled packages (from ~/my-terminal/packages, no download)
 starship-x86_64-linux.tar.gz: FAILED
 lazydocker-x86_64-linux.tar.gz: OK
+lazygit-x86_64-linux.tar.gz: OK
 JetBrainsMono-NerdFont.tar.xz: OK
 sha256sum: WARNING: 1 computed checksum did NOT match
 ✗ Bundled packages failed the checksum check (packages/SHA256SUMS).
@@ -452,7 +488,7 @@ sha256sum: WARNING: 1 computed checksum did NOT match
 
 ### Dry run on a machine that's already set up
 
-`starship` and `lazydocker` are already in `~/.local/bin` (identical to the bundled ones), while `ripgrep` and the font are still missing:
+`starship` and `lazydocker` are already in `~/.local/bin` (identical to the bundled ones), and `delta` and `lazygit` aren't installed yet. Since Fedora has lazygit, it comes from dnf and the bundled copy isn't used:
 
 ```text
 $ ./setup-terminal.sh --dry-run
@@ -466,41 +502,53 @@ $ ./setup-terminal.sh --dry-run
   ✓ bat already installed
   ✓ eza already installed
   ✓ fzf already installed
+  ✓ ripgrep already installed
   ✓ fd-find already installed
   ✓ zoxide already installed
-  ✓ starship not in repos → using the bundled copy (next step)
+  ✓ starship already installed (~/.local/bin/starship)
   ✓ xz already installed
   ✓ fontconfig already installed
-  → installing: ripgrep
-  [dry-run] sudo dnf install -y -q ripgrep
+  … checking the repositories for: git-delta lazygit
+    (dnf may refresh its metadata first — this can take a minute or two)
+  → installing: git-delta lazygit
+  [dry-run] sudo dnf install -y -q git-delta lazygit
 
 ==> Bundled packages (from ~/projects/my-terminal/packages, no download)
   ✓ checksums verified (packages/SHA256SUMS)
   ✓ starship v1.27.0 already installed (~/.local/bin/starship)
   ✓ lazydocker v0.25.2 already installed (~/.local/bin/lazydocker)
-  [dry-run] would install JetBrainsMono Nerd Font v3.5.1 → ~/.local/share/fonts/JetBrainsMonoNerdFont
+  ✓ lazygit: comes from the repositories (previous step), bundled v0.66.3 not needed
+  ✓ JetBrainsMono Nerd Font v3.5.1 already installed (~/.local/share/fonts/JetBrainsMonoNerdFont)
   ✓ pick "JetBrainsMono Nerd Font" in your terminal's font settings
 
 ==> zsh config (~/.zshrc)
-  [dry-run] would update ~/.zshrc (backup → ~/.zshrc.bak.20261128-233944)
-      @@ -31,3 +31,59 @@
+  [dry-run] would update ~/.zshrc (backup → ~/.zshrc.bak.20261129-002941)
+      @@ -88,6 +88,9 @@
       ...diff of the managed block...
 
 ==> Starship prompt (~/.config/starship.toml)
-  [dry-run] would update ~/.config/starship.toml (backup → ~/.config/starship.toml.bak.20261128-233944)
-      ...
+  ✓ ~/.config/starship.toml already up to date
 
 ==> Login shell
   ✓ already zsh (/usr/bin/zsh)
+
+==> Git config (~/.gitconfig)
+  [dry-run] git config --global core.pager delta
+  [dry-run] git config --global interactive.diffFilter delta --color-only
+  [dry-run] git config --global delta.navigate true
+  [dry-run] git config --global delta.line-numbers true
+  [dry-run] git config --global merge.conflictStyle zdiff3
 
 ==> Desktop settings
   ✓ middle-click paste already enabled
 
 ==> Summary
   ...
-  ✗ rg         not installed
+  ✓ git        git version 2.56.0
+  ✗ delta      not installed
+  ✗ lazygit    not installed
   ✓ lazydocker Version: 0.25.2
-  ✗ font       JetBrainsMono Nerd Font not installed
+  ✓ font       JetBrainsMono Nerd Font v3.5.1
 
 Dry run — nothing was changed.
 ```
@@ -514,6 +562,7 @@ $ ./setup-terminal.sh
   ✓ checksums verified (packages/SHA256SUMS)
   ✓ starship v1.27.0 already installed (~/.local/bin/starship)
   ✓ lazydocker v0.25.2 already installed (~/.local/bin/lazydocker)
+  ✓ lazygit: using the one already at /usr/bin/lazygit (bundled v0.66.3 not needed)
   ✓ JetBrainsMono Nerd Font v3.5.1 already installed (~/.local/share/fonts/JetBrainsMonoNerdFont)
 
 ==> zsh config (~/.zshrc)
@@ -521,6 +570,9 @@ $ ./setup-terminal.sh
 
 ==> Starship prompt (~/.config/starship.toml)
   ✓ ~/.config/starship.toml already up to date
+...
+==> Git config (~/.gitconfig)
+  ✓ delta already configured as git's pager
 ```
 
 ### The prompt
@@ -641,6 +693,50 @@ To filter instead: `docker logs api-web-1 2>&1 | rg -i error`.
 | `r` / `s` / `d` | Restart / stop / remove |
 | `q` | Quit |
 
+### Git: `lg` (lazygit) and delta
+
+**lazygit**: run `lg` inside any repo. It's by the same author as lazydocker and works the same way: panels, arrows, and `x` for the menu of every action.
+
+| Key | Action |
+|---|---|
+| `↑` `↓` / `←` `→` | Move inside a panel / switch panels (Status, Files, Branches, Commits, Stash) |
+| `space` | **Stage / unstage** the file. Press `enter` on a file to stage **single lines or hunks** |
+| `c` | Commit (opens the message box) |
+| `P` / `p` | Push / pull |
+| `n` (Branches) | New branch; `space` checks it out |
+| `s` / `r` / `e` (Commits) | Squash into the commit below / reword / edit (interactive rebase, visually) |
+| `z` | Undo the last action (uses the reflog) |
+| `x` | **Menu with every action** · `?` all keys · `q` quit |
+
+On a merge conflict, open the file with `enter`, then `space` picks the hunk under the cursor (ours/theirs) and `b` keeps both.
+
+**delta** has no command of its own. The script sets it as **git's pager** (`~/.gitconfig`), so `git diff`, `git show`, `git log -p`, `git blame` and `git add -p` are shown through it automatically:
+
+- Syntax highlighting of each file's language (the same engine as bat)
+- Changes highlighted **within the line** (word level), not just whole lines in red/green
+- Line numbers; `n` / `N` jump to the next / previous file in long diffs
+- Two columns on demand: `git -c delta.side-by-side=true diff` (just once) or `git config --global delta.side-by-side true` (always; cramped in narrow terminals)
+
+```text
+$ git diff                                  # same command as always, now readable
+$ git -c delta.side-by-side=true diff       # two columns, just this once
+$ git log -p --follow setup-terminal.sh     # history of a file, with highlighted diffs
+```
+
+The script also sets `merge.conflictStyle zdiff3`, so conflict markers include the **common ancestor**. You can see what both sides changed *from*:
+
+```text
+<<<<<<< HEAD
+Y
+||||||| 34bdc3f      ← what the line was before both changes
+b
+=======
+X
+>>>>>>> x
+```
+
+> Your own `~/.gitconfig` settings win. If one of those keys is already set to something else (e.g. `core.pager = less`), the script leaves it, warns, and tells you the command to switch. It backs up `~/.gitconfig` before changing anything.
+
 ### zsh basics included
 
 - **History**: 10,000 entries, shared between open terminals, no duplicates.
@@ -674,7 +770,7 @@ Run this on a machine **with** internet access. It downloads the latest official
 
 ```bash
 packages/update-packages.sh                          # latest versions
-STARSHIP_VERSION=v1.27.0 packages/update-packages.sh # pin one (also LAZYDOCKER_VERSION, NERDFONTS_VERSION)
+STARSHIP_VERSION=v1.27.0 packages/update-packages.sh # pin one (also LAZYDOCKER_VERSION, LAZYGIT_VERSION, NERDFONTS_VERSION)
 git add packages && git commit -m "Update bundled packages"
 ```
 
@@ -684,12 +780,15 @@ $ packages/update-packages.sh
   ✓ starship.tar.gz verified (10c8eb4cb3b761d9bf59ea828444c2dab36c900b7d69a69e08814b286969df89)
 ==> lazydocker v0.25.2
   ✓ lazydocker.tar.gz verified (0d9dbfc26068b218e7ed84b104748cadc6e3cf733c0afd35465306fb39b9523c)
+==> lazygit v0.66.3
+  ✓ lazygit.tar.gz verified (0a23f429a95f0d09db298b3c291536d818de066aa5a85c255806f0490ff6656b)
 ==> JetBrainsMono Nerd Font v3.5.1
   ✓ font.tar.xz verified (04d5e8f903693f9dd13e16f867e994834e681eb3c72c0d337a770dcda09010cf)
 
-# name        version   source (generated by update-packages.sh on 2026-11-28)
+# name        version   source (generated by update-packages.sh on 2026-11-29)
 starship      v1.27.0   https://github.com/starship/starship/releases/download/v1.27.0/starship-x86_64-unknown-linux-musl.tar.gz
 lazydocker    v0.25.2   https://github.com/jesseduffield/lazydocker/releases/download/v0.25.2/lazydocker_0.25.2_Linux_x86_64.tar.gz
+lazygit       v0.66.3   https://github.com/jesseduffield/lazygit/releases/download/v0.66.3/lazygit_0.66.3_linux_x86_64.tar.gz
 nerd-font     v3.5.1    https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/JetBrainsMono.tar.xz
 
 Done. Review with 'git status' and commit packages/.
@@ -697,7 +796,7 @@ Done. Review with 'git status' and commit packages/.
 
 Then on each machine: `git pull && ./setup-terminal.sh`. Re-running replaces the binaries in `~/.local/bin` with the new versions.
 
-Each update adds about 17 MB to the git history. To add another tool that isn't in dnf/apt, add it to `update-packages.sh` (download + checksum) and to `install_bundled` in `setup-terminal.sh`.
+Each update adds about 24 MB to the git history. To add another tool that isn't in dnf/apt, add it to `update-packages.sh` (download + checksum) and to `install_bundled` in `setup-terminal.sh`.
 
 ---
 
@@ -757,11 +856,14 @@ cp ~/.zshrc.bak.<timestamp> ~/.zshrc
 cp ~/.config/starship.toml.bak.<timestamp> ~/.config/starship.toml
 # or just delete the managed block in ~/.zshrc (from "# >>> my-terminal >>>" to "# <<< my-terminal <<<")
 
-rm ~/.local/bin/starship ~/.local/bin/lazydocker                  # bundled binaries
+rm -f ~/.local/bin/{starship,lazydocker,lazygit}                  # bundled binaries
 rm -r ~/.local/share/fonts/JetBrainsMonoNerdFont && fc-cache -f   # bundled font
 chsh -s /bin/bash                                                 # back to bash
 gsettings reset org.gnome.desktop.interface gtk-enable-primary-paste   # GNOME default for middle click
-sudo dnf remove bat eza fzf ripgrep fd-find zoxide                # Fedora (or: sudo apt remove ...)
+for k in core.pager interactive.diffFilter delta.navigate delta.line-numbers merge.conflictStyle; do
+  git config --global --unset "$k"                                  # git back to its default pager
+done                                                              # (or restore ~/.gitconfig.bak.<timestamp>)
+sudo dnf remove bat eza fzf ripgrep fd-find zoxide git-delta lazygit   # Fedora (or: sudo apt remove ...)
 ```
 
 ---
@@ -769,4 +871,4 @@ sudo dnf remove bat eza fzf ripgrep fd-find zoxide                # Fedora (or: 
 Tested on **Fedora 44** and **Ubuntu 24.04** (clean containers, as root and as a user with `sudo`, also with no network). The script needs `bash`, coreutils, `tar`, `awk` and the distro's package manager.
 
 ### Licenses
-Bundled third-party software keeps its own license: Starship, ISC ([`packages/LICENSE-starship`](packages/LICENSE-starship)); lazydocker, MIT (`LICENSE` inside its archive); JetBrainsMono Nerd Font, SIL OFL 1.1 (`OFL.txt` inside the archive, also installed next to the fonts).
+Bundled third-party software keeps its own license: Starship, ISC ([`packages/LICENSE-starship`](packages/LICENSE-starship)); lazydocker and lazygit, MIT (`LICENSE` inside their archives); JetBrainsMono Nerd Font, SIL OFL 1.1 (`OFL.txt` inside the archive, also installed next to the fonts).
