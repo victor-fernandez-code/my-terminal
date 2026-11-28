@@ -17,6 +17,7 @@ ICONS=1
 DO_PACKAGES=1
 DO_BUNDLED=1
 DO_FONTS=1
+DO_DESKTOP=1
 
 PACKAGES=(zsh git bat eza fzf ripgrep fd-find zoxide starship)
 MARK_BEGIN='# >>> my-terminal >>>'
@@ -66,6 +67,7 @@ Options:
       --skip-packages  Don't install dnf/apt packages (no sudo needed)
       --no-bundled     Don't install anything from packages/
       --no-fonts       Don't install the bundled Nerd Font
+      --no-desktop     Don't change desktop settings (GNOME middle-click paste)
   -h, --help           Show this help
 EOF
 }
@@ -78,6 +80,7 @@ while (($#)); do
     --skip-packages)  DO_PACKAGES=0 ;;
     --no-bundled)     DO_BUNDLED=0 ;;
     --no-fonts)       DO_FONTS=0 ;;
+    --no-desktop)     DO_DESKTOP=0 ;;
     -h|--help)        usage; exit 0 ;;
     *)                usage >&2; die "Unknown option: $1" ;;
   esac
@@ -277,7 +280,7 @@ install_fonts() {
   fi
 }
 
-# ---------- 2. ~/.zshrc ----------
+# ---------- 3. ~/.zshrc ----------
 zshrc_block() {
   local icons=''
   ((ICONS)) && icons=' --icons'
@@ -295,21 +298,35 @@ SAVEHIST=10000
 setopt share_history hist_ignore_all_dups inc_append_history
 
 # --- Completion & keys ---
-bindkey -e
+# docker-ce puts its zsh completion in the Debian path, which Fedora's zsh doesn't search.
+[[ -d /usr/share/zsh/vendor-completions ]] && fpath=(/usr/share/zsh/vendor-completions \$fpath)
 autoload -Uz compinit && compinit
 zstyle ':completion:*' menu select
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
+
+bindkey -e
+# zsh doesn't bind these by default (unbound keys print junk like ";5C").
+# Sequences vary by terminal, so the common variants are all covered.
+bindkey '^[[1;5C' forward-word         # Ctrl+→
+bindkey '^[[1;5D' backward-word        # Ctrl+←
+bindkey '^[[1;3C' forward-word         # Alt+→
+bindkey '^[[1;3D' backward-word        # Alt+←
+bindkey '^[[H'    beginning-of-line    # Home
+bindkey '^[OH'    beginning-of-line
+bindkey '^[[1~'   beginning-of-line
+bindkey '^[[F'    end-of-line          # End
+bindkey '^[OF'    end-of-line
+bindkey '^[[4~'   end-of-line
+bindkey '^[[3~'   delete-char          # Delete
+bindkey '^[[3;5~' kill-word            # Ctrl+Delete
 
 # --- Modern CLI tools (each alias only if the tool is installed) ---
 if command -v eza >/dev/null; then
   alias ls='eza$icons'
   alias ll='eza -la$icons --git'
 fi
-if command -v batcat >/dev/null; then        # Debian/Ubuntu package name
-  alias bat='batcat'
-  alias cat='batcat --paging=never'
-elif command -v bat >/dev/null; then
-  alias cat='bat --paging=never'
+if command -v batcat >/dev/null && ! command -v bat >/dev/null; then
+  alias bat='batcat'                         # Debian/Ubuntu package name (cat stays the real cat)
 fi
 if command -v fdfind >/dev/null && ! command -v fd >/dev/null; then
   alias fd='fdfind'                          # Debian/Ubuntu package name
@@ -333,6 +350,28 @@ alias dcd='docker compose down'
 alias dcl='docker compose logs -f'
 alias dps='docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"'
 command -v lazydocker >/dev/null && alias lzd='lazydocker'
+# dlog [-f] [docker logs options] <container>: logs (stdout + stderr) colored by bat.
+# With -f/--follow it streams live without the pager (the pager would wait forever).
+dlog() {
+  local b=bat
+  command -v bat >/dev/null || b=batcat      # Debian/Ubuntu name
+  command -v \$b >/dev/null || { docker logs "\$@"; return; }
+  if [[ " \$* " == *" -f "* || " \$* " == *" --follow "* ]]; then
+    docker logs "\$@" 2>&1 | \$b -l log --paging=never
+  else
+    docker logs "\$@" 2>&1 | \$b -l log
+  fi
+}
+_dlog() {  # Tab: a few docker logs options + container names
+  _arguments '(-f --follow)'{-f,--follow}'[stream live]' '--tail[number of lines]:lines' \\
+             '--since[since, e.g. 10m or 2h]:time' '*:container:->container'
+  if [[ \$state == container ]]; then
+    local -a containers
+    containers=(\${(f)"\$(docker ps -a --format '{{.Names}}' 2>/dev/null)"})
+    _describe container containers
+  fi
+}
+compdef _dlog dlog
 
 # --- Prompt (keep this LAST) ---
 command -v starship >/dev/null && eval "\$(starship init zsh)"
@@ -389,7 +428,7 @@ configure_zshrc() {
   apply_file "$ZSHRC" "$tmp"
 }
 
-# ---------- 3. starship.toml ----------
+# ---------- 4. starship.toml ----------
 starship_toml() {
   local branch_symbol=' ' node_symbol=' '
   ((ICONS)) || { branch_symbol='on '; node_symbol='node '; }
@@ -463,7 +502,7 @@ configure_starship() {
     warn "starship is not installed — the config is ready for when it is (the prompt stays as is meanwhile)"
 }
 
-# ---------- 4. login shell ----------
+# ---------- 5. login shell ----------
 change_shell() {
   step "Login shell"
   if ((!DO_CHSH)); then warn "Skipped (--no-chsh)"; return; fi
@@ -485,6 +524,28 @@ change_shell() {
     fi
   else
     warn "chsh not found — run: sudo usermod -s $zsh_path $(id -un)"
+  fi
+}
+
+# ---------- 6. desktop settings (GNOME) ----------
+configure_desktop() {
+  step "Desktop settings"
+  if ((!DO_DESKTOP)); then warn "Skipped (--no-desktop)"; return; fi
+  if [[ ${XDG_CURRENT_DESKTOP:-} != *GNOME* ]] || ! command -v gsettings >/dev/null; then
+    ok "not a GNOME session — nothing to change"; return
+  fi
+  # Middle click pastes the PRIMARY selection (last selected text). Recent GNOME
+  # versions turn it off by default.
+  local schema=org.gnome.desktop.interface key=gtk-enable-primary-paste current
+  if ! current=$(gsettings get "$schema" "$key" 2>/dev/null); then
+    warn "$key doesn't exist in this GNOME version — skipped"; return
+  fi
+  if [[ $current == true ]]; then
+    ok "middle-click paste already enabled"
+  elif run gsettings set "$schema" "$key" true; then
+    ((DRY_RUN)) || ok "middle-click paste enabled ($key: false → true)"
+  else
+    warn "couldn't change it (no desktop session?) — run: gsettings set $schema $key true"
   fi
 }
 
@@ -522,4 +583,5 @@ install_bundled
 configure_zshrc
 configure_starship
 change_shell
+configure_desktop
 summary

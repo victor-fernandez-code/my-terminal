@@ -53,6 +53,7 @@ Options:
       --skip-packages  Don't install dnf/apt packages (no sudo needed)
       --no-bundled     Don't install anything from packages/
       --no-fonts       Don't install the bundled Nerd Font
+      --no-desktop     Don't change desktop settings (GNOME middle-click paste)
   -h, --help           Show this help
 ```
 
@@ -63,6 +64,7 @@ Options:
 | `./setup-terminal.sh --no-icons` | A terminal where you can't change the font: plain-text prompt, no font install |
 | `./setup-terminal.sh --no-chsh` | Keep bash as the login shell (e.g. a shared server) |
 | `./setup-terminal.sh --no-fonts` | Remote server over SSH: the font belongs on the machine you SSH *from* |
+| `./setup-terminal.sh --no-desktop` | Leave GNOME's settings alone (keep middle-click paste as it is) |
 
 ---
 
@@ -76,7 +78,7 @@ Packages that are already installed are skipped.
 |---|---|---|---|
 | **zsh** | `zsh` | bash | The shell |
 | **git** | `git` | — | Needed for the git info in the prompt and in `ll` |
-| **bat** | `bat` | `cat` | Syntax highlighting, line numbers, git change markers |
+| **bat** | `bat` | — | `cat` with syntax highlighting, line numbers, git change markers (`cat` itself is left untouched) |
 | **eza** | `eza` | `ls` | Colors, icons and git status per file |
 | **fzf** | `fzf` | — | Fuzzy finder for history, files and folders |
 | **ripgrep** | `ripgrep` | `grep` | Very fast recursive search that respects `.gitignore` |
@@ -118,7 +120,7 @@ packages/
 | | Fedora | Ubuntu / Debian |
 |---|---|---|
 | Package manager | `dnf` | `apt-get` |
-| bat command | `bat` | `batcat` → aliased as `bat` and `cat` |
+| bat command | `bat` | `batcat` → aliased as `bat` |
 | fd command | `fd` | `fdfind` → aliased as `fd` |
 | fzf key bindings | `fzf --zsh` (fzf ≥ 0.48) | Ubuntu 24.04 ships fzf 0.44, so it loads `/usr/share/doc/fzf/examples/key-bindings.zsh` instead |
 | Versions tested | Fedora 44: eza 0.23, bat 0.26, fzf 0.75, rg 15.2, fd 10.5, zoxide 0.9.8 | Ubuntu 24.04: eza 0.18, bat 0.24, fzf 0.44, rg 14.1, fd 9.0, zoxide 0.9.3 |
@@ -134,6 +136,7 @@ packages/
 | 3 | `~/.zshrc` | Comments out `promptinit` / `prompt adam1` (the default zsh theme on some distros, which overrides Starship) |
 | 4 | `~/.config/starship.toml` | Writes the prompt config |
 | 5 | login shell | `chsh -s $(which zsh)` if you aren't on zsh already (skip with `--no-chsh`). If it fails, e.g. a wrong password, it warns and carries on |
+| 6 | GNOME settings | **Only on GNOME**: turns on middle-click paste (`gsettings set org.gnome.desktop.interface gtk-enable-primary-paste true`), which recent GNOME versions ship turned off. Skip with `--no-desktop` |
 
 **Backups**: before changing an existing file it saves a copy as `<file>.bak.YYYYMMDD-HHMMSS`, e.g. `~/.zshrc.bak.20261128-232643`.
 
@@ -155,21 +158,35 @@ SAVEHIST=10000
 setopt share_history hist_ignore_all_dups inc_append_history
 
 # --- Completion & keys ---
-bindkey -e
+# docker-ce puts its zsh completion in the Debian path, which Fedora's zsh doesn't search.
+[[ -d /usr/share/zsh/vendor-completions ]] && fpath=(/usr/share/zsh/vendor-completions $fpath)
 autoload -Uz compinit && compinit
 zstyle ':completion:*' menu select
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
+
+bindkey -e
+# zsh doesn't bind these by default (unbound keys print junk like ";5C").
+# Sequences vary by terminal, so the common variants are all covered.
+bindkey '^[[1;5C' forward-word         # Ctrl+→
+bindkey '^[[1;5D' backward-word        # Ctrl+←
+bindkey '^[[1;3C' forward-word         # Alt+→
+bindkey '^[[1;3D' backward-word        # Alt+←
+bindkey '^[[H'    beginning-of-line    # Home
+bindkey '^[OH'    beginning-of-line
+bindkey '^[[1~'   beginning-of-line
+bindkey '^[[F'    end-of-line          # End
+bindkey '^[OF'    end-of-line
+bindkey '^[[4~'   end-of-line
+bindkey '^[[3~'   delete-char          # Delete
+bindkey '^[[3;5~' kill-word            # Ctrl+Delete
 
 # --- Modern CLI tools (each alias only if the tool is installed) ---
 if command -v eza >/dev/null; then
   alias ls='eza --icons'
   alias ll='eza -la --icons --git'
 fi
-if command -v batcat >/dev/null; then        # Debian/Ubuntu package name
-  alias bat='batcat'
-  alias cat='batcat --paging=never'
-elif command -v bat >/dev/null; then
-  alias cat='bat --paging=never'
+if command -v batcat >/dev/null && ! command -v bat >/dev/null; then
+  alias bat='batcat'                         # Debian/Ubuntu package name (cat stays the real cat)
 fi
 if command -v fdfind >/dev/null && ! command -v fd >/dev/null; then
   alias fd='fdfind'                          # Debian/Ubuntu package name
@@ -193,6 +210,28 @@ alias dcd='docker compose down'
 alias dcl='docker compose logs -f'
 alias dps='docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"'
 command -v lazydocker >/dev/null && alias lzd='lazydocker'
+# dlog [-f] [docker logs options] <container>: logs (stdout + stderr) colored by bat.
+# With -f/--follow it streams live without the pager (the pager would wait forever).
+dlog() {
+  local b=bat
+  command -v bat >/dev/null || b=batcat      # Debian/Ubuntu name
+  command -v $b >/dev/null || { docker logs "$@"; return; }
+  if [[ " $* " == *" -f "* || " $* " == *" --follow "* ]]; then
+    docker logs "$@" 2>&1 | $b -l log --paging=never
+  else
+    docker logs "$@" 2>&1 | $b -l log
+  fi
+}
+_dlog() {  # Tab: a few docker logs options + container names
+  _arguments '(-f --follow)'{-f,--follow}'[stream live]' '--tail[number of lines]:lines' \
+             '--since[since, e.g. 10m or 2h]:time' '*:container:->container'
+  if [[ $state == container ]]; then
+    local -a containers
+    containers=(${(f)"$(docker ps -a --format '{{.Names}}' 2>/dev/null)"})
+    _describe container containers
+  fi
+}
+compdef _dlog dlog
 
 # --- Prompt (keep this LAST) ---
 command -v starship >/dev/null && eval "$(starship init zsh)"
@@ -306,6 +345,9 @@ Password:
 Shell changed.
   ✓ login shell → /usr/bin/zsh (log out and back in to apply)
 
+==> Desktop settings
+  ✓ middle-click paste enabled (gtk-enable-primary-paste: false → true)
+
 ==> Summary
   ✓ zsh        zsh 5.9 (x86_64-redhat-linux-gnu)
   ✓ starship   starship 1.27.0
@@ -353,6 +395,9 @@ $ ./setup-terminal.sh
 ==> Login shell
 Password: chsh: PAM: Authentication failure
   ! chsh failed — run it yourself later: chsh -s /usr/bin/zsh
+
+==> Desktop settings
+  ✓ not a GNOME session — nothing to change
 
 ==> Summary
   ✓ zsh        zsh 5.9 (x86_64-ubuntu-linux-gnu)
@@ -448,6 +493,9 @@ $ ./setup-terminal.sh --dry-run
 ==> Login shell
   ✓ already zsh (/usr/bin/zsh)
 
+==> Desktop settings
+  ✓ middle-click paste already enabled
+
 ==> Summary
   ...
   ✗ rg         not installed
@@ -509,7 +557,7 @@ fedora api  main 🐳 3 up 🐍 v3.12.3 (.venv) ❯    # compose project with
 |---|---|---|
 | `ls` → **eza** | `ls` | Colors and icons per file type |
 | `ll` → **eza** | `ll` | Permissions, size, date and **git status per file** (see below) |
-| `cat` → **bat** | `cat setup-terminal.sh` | Syntax highlighting, line numbers, git `+`/`~` markers |
+| **bat** | `bat setup-terminal.sh` · `bat -p file` | Syntax highlighting, line numbers, git `+`/`~` markers, pager for long files (`-p` = plain: colors only, no line numbers) |
 | `rg` → **ripgrep** | `rg "pipefail"` · `rg "def " -t py` · `rg -i todo` | Matching lines with file:line, skipping `.gitignore`d files |
 | `fd` → **fd** | `fd compose` · `fd -e sh` · `fd -H .env` | Paths whose name matches (`-H` includes hidden files) |
 | `z` → **zoxide** | `z term` · `zi` (interactive) | Jumps to the most-used dir matching `term` |
@@ -533,7 +581,7 @@ $ z term          # after you've cd'd into ~/projects/my-terminal at least once
 ~/projects/my-terminal
 ```
 
-> `cat` is aliased to `bat --paging=never`. Use `\cat file` or `command cat file` if you need the real `cat` (e.g. to copy raw text).
+> `cat` is **not** aliased: it stays the real `cat`, plain output without line numbers that's good for copying. Use `bat` when you want readability.
 
 ### fzf shortcuts
 
@@ -554,6 +602,7 @@ $ z term          # after you've cd'd into ~/projects/my-terminal at least once
 | `dcd` | `docker compose down` |
 | `dcl` | `docker compose logs -f` |
 | `dps` | `docker ps` as a table: name, status, ports |
+| `dlog` | `docker logs` colored with bat ([see below](#dlog--readable-container-logs)) |
 | `lzd` | `lazydocker` |
 
 ```text
@@ -562,6 +611,25 @@ NAMES        STATUS          PORTS
 api-db-1     Up 2 hours      0.0.0.0:5432->5432/tcp
 api-web-1    Up 2 hours      0.0.0.0:8000->8000/tcp
 ```
+
+`Tab` completes container names and options for `docker` itself too (`docker logs api-<Tab>`), because the zsh block loads docker-ce's completion.
+
+### `dlog`: readable container logs
+
+```bash
+dlog api-web-1                 # whole log in the pager: /error to search, q to quit
+dlog --tail 50 api-web-1       # only the last 50 lines
+dlog --since 10m api-web-1     # last 10 minutes
+dlog -f --tail 20 api-web-1    # live (follow) until Ctrl+C, without the pager
+dlog -f api-<Tab>              # Tab completes container names
+```
+
+It's `docker logs <args> 2>&1 | bat -l log`, and every argument goes straight to `docker logs`. It exists because of two pitfalls:
+
+- **`docker logs x | bat` shows nothing colored.** `docker logs` replays each line on the stream the app wrote it to, and most apps (uvicorn, Python `logging`, Node…) log to **stderr**. A pipe only carries stdout, so you need `2>&1`.
+- **`-f` + the pager never shows anything.** The pager waits for the input to end, and with `-f` it never does. `dlog` adds `--paging=never` by itself when it sees `-f`/`--follow`.
+
+To filter instead: `docker logs api-web-1 2>&1 | rg -i error`.
 
 ### lazydocker (`lzd`)
 
@@ -577,7 +645,26 @@ api-web-1    Up 2 hours      0.0.0.0:8000->8000/tcp
 
 - **History**: 10,000 entries, shared between open terminals, no duplicates.
 - **Completion**: `Tab` opens a menu you can move through with the arrow keys, and matching is case-insensitive (`cd doc<Tab>` → `Documents`).
-- **Keys**: emacs mode (`Ctrl+A`/`Ctrl+E` go to the start/end of the line, `Ctrl+W` deletes a word).
+- **Keys**: emacs mode plus the keys zsh leaves unbound by default (without them, `Ctrl+→` prints `;5C`):
+
+| Keys | Action |
+|---|---|
+| `Ctrl+→` / `Ctrl+←` (or `Alt+→` / `Alt+←`) | Jump one word forward / back |
+| `Home` / `End` (or `Ctrl+A` / `Ctrl+E`) | Start / end of the line |
+| `Delete` / `Ctrl+Delete` | Delete the character / the word under the cursor |
+| `Ctrl+W` | Delete the word before the cursor |
+| `Ctrl+U` | Delete the whole line |
+
+### Middle-click paste (GNOME)
+
+On GNOME the script turns on middle-click paste, which recent versions ship turned off. Linux has **two clipboards**:
+
+| | Filled by… | Pasted with… |
+|---|---|---|
+| **Primary selection** | Just **selecting** text with the mouse | **Middle click** |
+| **Clipboard** | `Ctrl+C` / `Ctrl+Shift+C` in the terminal / "Copy" | `Ctrl+V` / `Ctrl+Shift+V` in the terminal |
+
+So: select text here, middle-click there, with no copying needed. Middle click pastes the last thing you **selected**, not what you copied with `Ctrl+C`, and GNOME has no setting to change that. GTK apps such as Ptyxis follow the setting. Firefox has its own (`middlemouse.paste` in `about:config`), and Chrome/Electron apps may not follow it.
 
 ---
 
@@ -638,6 +725,15 @@ That package isn't in your configured repositories, so the script skips it and d
 ### `✗ Bundled packages failed the checksum check`
 A file in `packages/` doesn't match `SHA256SUMS`. Check `git status` / `git diff --stat packages/`, then restore it with `git checkout -- packages/` (or clone again if the download came out truncated). Don't edit `SHA256SUMS` by hand: regenerate everything with `packages/update-packages.sh`.
 
+### A key prints junk (`;5C`, `~`, `[H`…) instead of acting
+That key's escape sequence isn't bound. Press `Ctrl+V` and then the key to see the sequence your terminal sends, e.g. `^[[1;5C`. Then add a `bindkey '<sequence>' <action>` line **above** the managed block in `~/.zshrc` (or add it to the script's block so every machine gets it).
+
+### `Tab` doesn't complete docker containers
+Open a new terminal, since completions load on shell startup. If it still fails, delete the stale cache with `rm ~/.zcompdump*` and open another one. The completion file comes with `docker-ce-cli` (`/usr/share/zsh/vendor-completions/_docker`). Fedora's own `docker`/`moby-engine` packages put it elsewhere, and the zsh block doesn't handle that case.
+
+### Middle click doesn't paste
+Check with `gsettings get org.gnome.desktop.interface gtk-enable-primary-paste`, which must say `true`. Also make sure you *selected* something first (see [Middle-click paste](#middle-click-paste-gnome)). In browsers it's a per-app setting.
+
 ### `apt` / `dnf` fails behind a proxy
 Configure the proxy for the package manager, not just the shell:
 - apt: `/etc/apt/apt.conf.d/95proxy` → `Acquire::http::Proxy "http://proxy:8080";`
@@ -664,6 +760,7 @@ cp ~/.config/starship.toml.bak.<timestamp> ~/.config/starship.toml
 rm ~/.local/bin/starship ~/.local/bin/lazydocker                  # bundled binaries
 rm -r ~/.local/share/fonts/JetBrainsMonoNerdFont && fc-cache -f   # bundled font
 chsh -s /bin/bash                                                 # back to bash
+gsettings reset org.gnome.desktop.interface gtk-enable-primary-paste   # GNOME default for middle click
 sudo dnf remove bat eza fzf ripgrep fd-find zoxide                # Fedora (or: sudo apt remove ...)
 ```
 
