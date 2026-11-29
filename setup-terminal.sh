@@ -20,7 +20,8 @@ DO_FONTS=1
 DO_DESKTOP=1
 DO_GIT=1
 
-PACKAGES=(zsh git bat eza fzf ripgrep fd-find zoxide git-delta starship lazygit)
+PACKAGES=(zsh git bat eza fzf ripgrep fd-find zoxide git-delta starship lazygit
+          zsh-autosuggestions zsh-syntax-highlighting jq duf ncdu)
 # Taken from the repos when they have them, otherwise from packages/:
 FALLBACK_BUNDLED=(starship lazygit)
 REPO_INSTALL=()   # filled by install_packages, so the bundled step knows what dnf/apt will provide
@@ -28,7 +29,8 @@ MARK_BEGIN='# >>> my-terminal >>>'
 MARK_END='# <<< my-terminal <<<'
 ZSHRC="${ZDOTDIR:-$HOME}/.zshrc"
 STARSHIP_TOML="${XDG_CONFIG_HOME:-$HOME/.config}/starship.toml"
-PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/packages"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PKG_DIR="$REPO_DIR/packages"
 BIN_DIR="$HOME/.local/bin"
 FONT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/fonts/JetBrainsMonoNerdFont"
 FONT_FILES=(JetBrainsMonoNerdFont-{Regular,Bold,Italic,BoldItalic}.ttf
@@ -364,21 +366,47 @@ alias dcd='docker compose down'
 alias dcl='docker compose logs -f'
 alias dps='docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"'
 command -v lazydocker >/dev/null && alias lzd='lazydocker'
-# dlog [-f] [docker logs options] <container>: logs (stdout + stderr) colored by bat.
-# With -f/--follow it streams live without the pager (the pager would wait forever).
+# dlog [-f] [-j [--level L] [--extra]] [docker logs options] <container>
+#   logs (stdout + stderr) colored by bat; with -j, JSON logs as one readable line per entry (jq).
+#   -f/--follow streams live without the pager (the pager would wait forever).
 dlog() {
-  local b=bat
+  local b=bat json=0 level='' extra=0 follow=0 color=0
+  local -a args
+  while ((\$#)); do
+    case \$1 in
+      -j|--json)  json=1 ;;
+      --level)    json=1; level=\$2; shift ;;
+      --level=*)  json=1; level=\${1#*=} ;;
+      --extra)    json=1; extra=1 ;;
+      -f|--follow) follow=1; args+=(\$1) ;;
+      *)          args+=(\$1) ;;
+    esac
+    shift
+  done
+  if ((json)) && command -v jq >/dev/null; then
+    [[ -t 1 ]] && color=1
+    local -a jqcmd=(jq -Rr --unbuffered --arg level "\$level" --arg extra \$extra --arg color \$color
+                    -f "\${XDG_CONFIG_HOME:-\$HOME/.config}/my-terminal/dlog.jq")
+    if ((follow)) || [[ ! -t 1 ]]; then
+      docker logs "\${args[@]}" 2>&1 | "\${jqcmd[@]}"
+    else
+      docker logs "\${args[@]}" 2>&1 | "\${jqcmd[@]}" | less -RFX
+    fi
+    return
+  fi
   command -v bat >/dev/null || b=batcat      # Debian/Ubuntu name
-  command -v \$b >/dev/null || { docker logs "\$@"; return; }
-  if [[ " \$* " == *" -f "* || " \$* " == *" --follow "* ]]; then
-    docker logs "\$@" 2>&1 | \$b -l log --paging=never
+  command -v \$b >/dev/null || { docker logs "\${args[@]}"; return; }
+  if ((follow)); then
+    docker logs "\${args[@]}" 2>&1 | \$b -l log --paging=never
   else
-    docker logs "\$@" 2>&1 | \$b -l log
+    docker logs "\${args[@]}" 2>&1 | \$b -l log
   fi
 }
-_dlog() {  # Tab: a few docker logs options + container names
-  _arguments '(-f --follow)'{-f,--follow}'[stream live]' '--tail[number of lines]:lines' \\
-             '--since[since, e.g. 10m or 2h]:time' '*:container:->container'
+_dlog() {  # Tab: options + container names
+  _arguments '(-f --follow)'{-f,--follow}'[stream live]' '(-j --json)'{-j,--json}'[JSON logs, one line per entry]' \\
+             '--level[only entries of this level (implies -j)]:level:(debug info warning error critical)' \\
+             '--extra[also show the remaining JSON fields (implies -j)]' \\
+             '--tail[number of lines]:lines' '--since[since, e.g. 10m or 2h]:time' '*:container:->container'
   if [[ \$state == container ]]; then
     local -a containers
     containers=(\${(f)"\$(docker ps -a --format '{{.Names}}' 2>/dev/null)"})
@@ -387,8 +415,15 @@ _dlog() {  # Tab: a few docker logs options + container names
 }
 compdef _dlog dlog
 
-# --- Prompt (keep this LAST) ---
+# --- Prompt ---
 command -v starship >/dev/null && eval "\$(starship init zsh)"
+
+# --- Plugins: suggestions from history (→ accepts) and command coloring ---
+# zsh-syntax-highlighting must be sourced LAST, after every widget/key binding.
+[[ -r /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh ]] &&
+  source /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+[[ -r /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]] &&
+  source /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
 $MARK_END
 EOF
 }
@@ -440,6 +475,11 @@ configure_zshrc() {
   fi
   zshrc_block >>"$tmp"
   apply_file "$ZSHRC" "$tmp"
+
+  # Formatter used by `dlog -j` (kept as a file: jq code is unreadable inside a heredoc).
+  tmp=$(mktemp)
+  cat "$REPO_DIR/config/dlog.jq" >"$tmp"
+  apply_file "${XDG_CONFIG_HOME:-$HOME/.config}/my-terminal/dlog.jq" "$tmp"
 }
 
 # ---------- 4. starship.toml ----------
@@ -641,7 +681,7 @@ configure_desktop() {
 summary() {
   step "Summary"
   local tool bin
-  for tool in zsh starship eza bat fzf rg fd zoxide git delta lazygit lazydocker; do
+  for tool in zsh starship eza bat fzf rg fd zoxide jq duf ncdu git delta lazygit lazydocker; do
     bin=$tool
     [[ $tool == bat ]] && ! command -v bat >/dev/null && command -v batcat >/dev/null && bin=batcat
     [[ $tool == fd ]] && ! command -v fd >/dev/null && command -v fdfind >/dev/null && bin=fdfind
@@ -649,6 +689,7 @@ summary() {
       local v
       v=$("$bin" --version 2>/dev/null | grep -m1 -E "[0-9]+\.[0-9]+" || true)
       [[ $tool == lazygit ]] && v=$(grep -o "version=[^,]*" <<<"$v" | head -1)   # its --version is one long line
+      [[ -n $v ]] || v=$("$bin" --version 2>/dev/null | head -1 || true)   # e.g. duf: "duf (built from source)"
       printf '  %s✓%s %-10s %s\n' "$G" "$N" "$tool" "$v"
     else
       printf '  %s✗%s %-10s not installed\n' "$Y" "$N" "$tool"

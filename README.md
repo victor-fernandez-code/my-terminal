@@ -1,6 +1,6 @@
 # 🐚 my-terminal
 
-My terminal setup in a single script: **zsh + Starship + modern CLI tools** (bat, eza, fzf, ripgrep, fd, zoxide, delta, lazygit, lazydocker) **+ JetBrainsMono Nerd Font**, for **Fedora** and **Ubuntu/Debian**.
+My terminal setup in a single script: **zsh + Starship + modern CLI tools** (bat, eza, fzf, ripgrep, fd, zoxide, jq, duf, ncdu, delta, lazygit, lazydocker), **suggestions and syntax highlighting while you type**, **+ JetBrainsMono Nerd Font**, for **Fedora** and **Ubuntu/Debian**.
 
 `setup-terminal.sh` detects the distro and installs:
 
@@ -88,6 +88,11 @@ Packages that are already installed are skipped.
 | **zoxide** | `zoxide` | `cd` | `z <part of a name>` jumps to directories you've visited |
 | **delta** | `git-delta` | git's pager | Readable `git diff`/`show`/`log -p`: syntax highlighting, word-level changes, line numbers |
 | **lazygit** | `lazygit` | — | Git in a TUI (`lg`): stage lines, commit, rebase, resolve conflicts. Not in Ubuntu 24.04 → bundled |
+| **zsh-autosuggestions** | `zsh-autosuggestions` | — | Suggests the rest of the command in gray from your history; `→` accepts it |
+| **zsh-syntax-highlighting** | `zsh-syntax-highlighting` | — | Colors the command line as you type: green = the command exists, red = typo |
+| **jq** | `jq` | — | JSON processor; powers `dlog -j` |
+| **duf** | `duf` | `df` | Free space per disk/filesystem as a colored table |
+| **ncdu** | `ncdu` | `du` | Interactive "what's eating my disk" explorer |
 | xz, fontconfig | `xz` / `xz-utils`, `fontconfig` | — | To unpack and register the font (normally already present) |
 
 For `starship` and `lazygit` the script asks the repositories first, and only falls back to the bundled copies if the distro doesn't have them.
@@ -138,7 +143,7 @@ packages/
 | Step | File | What it does |
 |---|---|---|
 | 1 | `~/.local/bin/`, `~/.local/share/fonts/` | Bundled binaries and font (see above), plus `fc-cache -f` to register the font |
-| 2 | `~/.zshrc` | Adds a **managed block** between `# >>> my-terminal >>>` and `# <<< my-terminal <<<` at the end of the file. Re-running replaces that block and leaves the rest of the file alone |
+| 2 | `~/.zshrc` | Adds a **managed block** between `# >>> my-terminal >>>` and `# <<< my-terminal <<<` at the end of the file. Re-running replaces that block and leaves the rest of the file alone. Also installs `~/.config/my-terminal/dlog.jq`, the formatter behind `dlog -j` |
 | 3 | `~/.zshrc` | Comments out `promptinit` / `prompt adam1` (the default zsh theme on some distros, which overrides Starship) |
 | 4 | `~/.config/starship.toml` | Writes the prompt config |
 | 5 | login shell | `chsh -s $(which zsh)` if you aren't on zsh already (skip with `--no-chsh`). If it fails, e.g. a wrong password, it warns and carries on |
@@ -220,21 +225,47 @@ alias dcd='docker compose down'
 alias dcl='docker compose logs -f'
 alias dps='docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"'
 command -v lazydocker >/dev/null && alias lzd='lazydocker'
-# dlog [-f] [docker logs options] <container>: logs (stdout + stderr) colored by bat.
-# With -f/--follow it streams live without the pager (the pager would wait forever).
+# dlog [-f] [-j [--level L] [--extra]] [docker logs options] <container>
+#   logs (stdout + stderr) colored by bat; with -j, JSON logs as one readable line per entry (jq).
+#   -f/--follow streams live without the pager (the pager would wait forever).
 dlog() {
-  local b=bat
+  local b=bat json=0 level='' extra=0 follow=0 color=0
+  local -a args
+  while (($#)); do
+    case $1 in
+      -j|--json)  json=1 ;;
+      --level)    json=1; level=$2; shift ;;
+      --level=*)  json=1; level=${1#*=} ;;
+      --extra)    json=1; extra=1 ;;
+      -f|--follow) follow=1; args+=($1) ;;
+      *)          args+=($1) ;;
+    esac
+    shift
+  done
+  if ((json)) && command -v jq >/dev/null; then
+    [[ -t 1 ]] && color=1
+    local -a jqcmd=(jq -Rr --unbuffered --arg level "$level" --arg extra $extra --arg color $color
+                    -f "${XDG_CONFIG_HOME:-$HOME/.config}/my-terminal/dlog.jq")
+    if ((follow)) || [[ ! -t 1 ]]; then
+      docker logs "${args[@]}" 2>&1 | "${jqcmd[@]}"
+    else
+      docker logs "${args[@]}" 2>&1 | "${jqcmd[@]}" | less -RFX
+    fi
+    return
+  fi
   command -v bat >/dev/null || b=batcat      # Debian/Ubuntu name
-  command -v $b >/dev/null || { docker logs "$@"; return; }
-  if [[ " $* " == *" -f "* || " $* " == *" --follow "* ]]; then
-    docker logs "$@" 2>&1 | $b -l log --paging=never
+  command -v $b >/dev/null || { docker logs "${args[@]}"; return; }
+  if ((follow)); then
+    docker logs "${args[@]}" 2>&1 | $b -l log --paging=never
   else
-    docker logs "$@" 2>&1 | $b -l log
+    docker logs "${args[@]}" 2>&1 | $b -l log
   fi
 }
-_dlog() {  # Tab: a few docker logs options + container names
-  _arguments '(-f --follow)'{-f,--follow}'[stream live]' '--tail[number of lines]:lines' \
-             '--since[since, e.g. 10m or 2h]:time' '*:container:->container'
+_dlog() {  # Tab: options + container names
+  _arguments '(-f --follow)'{-f,--follow}'[stream live]' '(-j --json)'{-j,--json}'[JSON logs, one line per entry]' \
+             '--level[only entries of this level (implies -j)]:level:(debug info warning error critical)' \
+             '--extra[also show the remaining JSON fields (implies -j)]' \
+             '--tail[number of lines]:lines' '--since[since, e.g. 10m or 2h]:time' '*:container:->container'
   if [[ $state == container ]]; then
     local -a containers
     containers=(${(f)"$(docker ps -a --format '{{.Names}}' 2>/dev/null)"})
@@ -243,8 +274,15 @@ _dlog() {  # Tab: a few docker logs options + container names
 }
 compdef _dlog dlog
 
-# --- Prompt (keep this LAST) ---
+# --- Prompt ---
 command -v starship >/dev/null && eval "$(starship init zsh)"
+
+# --- Plugins: suggestions from history (→ accepts) and command coloring ---
+# zsh-syntax-highlighting must be sourced LAST, after every widget/key binding.
+[[ -r /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh ]] &&
+  source /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+[[ -r /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]] &&
+  source /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
 # <<< my-terminal <<<
 ```
 
@@ -332,11 +370,11 @@ $ ./setup-terminal.sh
 
 ==> Packages (from dnf repositories only)
   ✓ xz already installed
-  … checking the repositories for: zsh git bat eza fzf ripgrep fd-find zoxide git-delta starship lazygit fontconfig
+  … checking the repositories for: zsh git bat eza fzf ripgrep fd-find zoxide git-delta starship lazygit zsh-autosuggestions zsh-syntax-highlighting jq duf ncdu fontconfig
     (dnf may refresh its metadata first — this can take a minute or two)
   ✓ starship not in repos → using the bundled copy (next step)
-  → installing: zsh git bat eza fzf ripgrep fd-find zoxide git-delta lazygit fontconfig
-  ✓ installed: zsh git bat eza fzf ripgrep fd-find zoxide git-delta lazygit fontconfig
+  → installing: zsh git bat eza fzf ripgrep fd-find zoxide git-delta lazygit zsh-autosuggestions zsh-syntax-highlighting jq duf ncdu fontconfig
+  ✓ installed: zsh git bat eza fzf ripgrep fd-find zoxide git-delta lazygit zsh-autosuggestions zsh-syntax-highlighting jq duf ncdu fontconfig
 
 ==> Bundled packages (from ~/my-terminal/packages, no download)
   ✓ checksums verified (packages/SHA256SUMS)
@@ -349,6 +387,7 @@ $ ./setup-terminal.sh
 
 ==> zsh config (~/.zshrc)
   ✓ updated ~/.zshrc (backup: ~/.zshrc.bak.20261128-222736)
+  ✓ created ~/.config/my-terminal/dlog.jq
 
 ==> Starship prompt (~/.config/starship.toml)
   ✓ created ~/.config/starship.toml
@@ -378,6 +417,9 @@ Shell changed.
   ✓ rg         ripgrep 15.2.0
   ✓ fd         fd 10.5.2
   ✓ zoxide     zoxide 0.9.8
+  ✓ jq         jq-1.8.1
+  ✓ duf        duf (built from source)
+  ✓ ncdu       ncdu 2.11.1
   ✓ git        git version 2.56.1
   ✓ delta      delta 0.20.1
   ✓ lazygit    version=0.66.3
@@ -400,8 +442,8 @@ $ ./setup-terminal.sh
   … updating apt package lists
   ✓ starship not in repos → using the bundled copy (next step)
   ✓ lazygit not in repos → using the bundled copy (next step)
-  → installing: zsh git bat eza fzf ripgrep fd-find zoxide git-delta xz-utils fontconfig
-  ✓ installed: zsh git bat eza fzf ripgrep fd-find zoxide git-delta xz-utils fontconfig
+  → installing: zsh git bat eza fzf ripgrep fd-find zoxide git-delta zsh-autosuggestions zsh-syntax-highlighting jq duf ncdu xz-utils fontconfig
+  ✓ installed: zsh git bat eza fzf ripgrep fd-find zoxide git-delta zsh-autosuggestions zsh-syntax-highlighting jq duf ncdu xz-utils fontconfig
 
 ==> Bundled packages (from ~/my-terminal/packages, no download)
   ✓ checksums verified (packages/SHA256SUMS)
@@ -414,6 +456,7 @@ $ ./setup-terminal.sh
 
 ==> zsh config (~/.zshrc)
   ✓ created ~/.zshrc
+  ✓ created ~/.config/my-terminal/dlog.jq
 
 ==> Starship prompt (~/.config/starship.toml)
   ✓ created ~/.config/starship.toml
@@ -442,6 +485,9 @@ Password: chsh: PAM: Authentication failure
   ✓ rg         ripgrep 14.1.0
   ✓ fd         fdfind 9.0.0
   ✓ zoxide     zoxide 0.9.3
+  ✓ jq         jq-1.7
+  ✓ duf        duf (built from source)
+  ✓ ncdu       ncdu 1.19
   ✓ git        git version 2.43.0
   ✓ delta      delta 0.16.5
   ✓ lazygit    version=0.66.3
@@ -490,10 +536,11 @@ sha256sum: WARNING: 1 computed checksum did NOT match
 
 ### Dry run on a machine that's already set up
 
-`starship` and `lazydocker` are already in `~/.local/bin` (identical to the bundled ones), and `delta` and `lazygit` aren't installed yet. Since Fedora has lazygit, it comes from dnf and the bundled copy isn't used:
+Everything from the previous runs is installed, and the new packages from the latest version of the script (the zsh plugins, duf, ncdu) aren't yet. lazygit came from dnf, so the bundled copy isn't used:
 
 ```text
 $ ./setup-terminal.sh --dry-run
+
 
 ==> Detecting system
   ✓ Detected Fedora Linux 44 (Workstation Edition) → using dnf
@@ -507,26 +554,29 @@ $ ./setup-terminal.sh --dry-run
   ✓ ripgrep already installed
   ✓ fd-find already installed
   ✓ zoxide already installed
+  ✓ git-delta already installed
   ✓ starship already installed (~/.local/bin/starship)
+  ✓ lazygit already installed
+  ✓ jq already installed
   ✓ xz already installed
   ✓ fontconfig already installed
-  … checking the repositories for: git-delta lazygit
+  … checking the repositories for: zsh-autosuggestions zsh-syntax-highlighting duf ncdu
     (dnf may refresh its metadata first — this can take a minute or two)
-  → installing: git-delta lazygit
-  [dry-run] sudo dnf install -y -q git-delta lazygit
+  → installing: zsh-autosuggestions zsh-syntax-highlighting duf ncdu
+  [dry-run] sudo dnf install -y -q zsh-autosuggestions zsh-syntax-highlighting duf ncdu
 
 ==> Bundled packages (from ~/projects/my-terminal/packages, no download)
   ✓ checksums verified (packages/SHA256SUMS)
   ✓ starship v1.27.0 already installed (~/.local/bin/starship)
   ✓ lazydocker v0.25.2 already installed (~/.local/bin/lazydocker)
-  ✓ lazygit: comes from the repositories (previous step), bundled v0.66.3 not needed
+  ✓ lazygit: using the one already at /usr/bin/lazygit (bundled v0.66.3 not needed)
   ✓ JetBrainsMono Nerd Font v3.5.1 already installed (~/.local/share/fonts/JetBrainsMonoNerdFont)
   ✓ pick "JetBrainsMono Nerd Font" in your terminal's font settings
 
 ==> zsh config (~/.zshrc)
-  [dry-run] would update ~/.zshrc (backup → ~/.zshrc.bak.20261129-002941)
-      @@ -88,6 +88,9 @@
+  [dry-run] would update ~/.zshrc (backup → ~/.zshrc.bak.20261129-005649)
       ...diff of the managed block...
+  [dry-run] would create ~/.config/my-terminal/dlog.jq
 
 ==> Starship prompt (~/.config/starship.toml)
   ✓ ~/.config/starship.toml already up to date
@@ -535,21 +585,27 @@ $ ./setup-terminal.sh --dry-run
   ✓ already zsh (/usr/bin/zsh)
 
 ==> Git config (~/.gitconfig + lazygit)
-  [dry-run] git config --global core.pager delta
-  [dry-run] git config --global interactive.diffFilter delta --color-only
-  [dry-run] git config --global delta.navigate true
-  [dry-run] git config --global delta.line-numbers true
-  [dry-run] git config --global merge.conflictStyle zdiff3
-  [dry-run] would create ~/.config/lazygit/config.yml
+  ✓ delta already configured as git's pager
+  ✓ ~/.config/lazygit/config.yml already up to date
 
 ==> Desktop settings
   ✓ middle-click paste already enabled
 
 ==> Summary
-  ...
+  ✓ zsh        zsh 5.9 (x86_64-redhat-linux-gnu)
+  ✓ starship   starship 1.27.0
+  ✓ eza        v0.23.5 [+git]
+  ✓ bat        bat 0.26.1
+  ✓ fzf        0.75.0 (Fedora)
+  ✓ rg         ripgrep 15.2.0
+  ✓ fd         fd 10.5.2
+  ✓ zoxide     zoxide 0.9.8
+  ✓ jq         jq-1.8.1
+  ✗ duf        not installed
+  ✗ ncdu       not installed
   ✓ git        git version 2.56.0
-  ✗ delta      not installed
-  ✗ lazygit    not installed
+  ✓ delta      delta 0.20.1
+  ✓ lazygit    version=0.66.3
   ✓ lazydocker Version: 0.25.2
   ✓ font       JetBrainsMono Nerd Font v3.5.1
 
@@ -570,6 +626,7 @@ $ ./setup-terminal.sh
 
 ==> zsh config (~/.zshrc)
   ✓ ~/.zshrc already up to date
+  ✓ ~/.config/my-terminal/dlog.jq already up to date
 
 ==> Starship prompt (~/.config/starship.toml)
   ✓ ~/.config/starship.toml already up to date
@@ -658,7 +715,7 @@ $ z term          # after you've cd'd into ~/projects/my-terminal at least once
 | `dcd` | `docker compose down` |
 | `dcl` | `docker compose logs -f` |
 | `dps` | `docker ps` as a table: name, status, ports |
-| `dlog` | `docker logs` colored with bat ([see below](#dlog--readable-container-logs)) |
+| `dlog` | `docker logs` colored with bat, or JSON logs as readable lines with `-j` ([see below](#dlog-readable-container-logs)) |
 | `lzd` | `lazydocker` |
 
 ```text
@@ -677,7 +734,13 @@ dlog api-web-1                 # whole log in the pager: /error to search, q to 
 dlog --tail 50 api-web-1       # only the last 50 lines
 dlog --since 10m api-web-1     # last 10 minutes
 dlog -f --tail 20 api-web-1    # live (follow) until Ctrl+C, without the pager
-dlog -f api-<Tab>              # Tab completes container names
+dlog -f api-<Tab>              # Tab completes container names and options
+
+# JSON logs (one JSON object per line, like uvicorn/structlog/most services):
+dlog -j api-web-1              # one readable line per entry, level colored
+dlog --level error api-web-1   # only errors (implies -j); also warning, info, debug, critical
+dlog -j --extra api-web-1      # also show the remaining fields (trace_id, service.*…)
+dlog -f -j --tail 20 api-web-1 # live, formatted
 ```
 
 It's `docker logs <args> 2>&1 | bat -l log`, and every argument goes straight to `docker logs`. It exists because of two pitfalls:
@@ -686,6 +749,20 @@ It's `docker logs <args> 2>&1 | bat -l log`, and every argument goes straight to
 - **`-f` + the pager never shows anything.** The pager waits for the input to end, and with `-f` it never does. `dlog` adds `--paging=never` by itself when it sees `-f`/`--follow`.
 
 To filter instead: `docker logs api-web-1 2>&1 | rg -i error`.
+
+**JSON mode (`-j`)**: each JSON entry becomes `time LEVEL logger: message`, with the level colored (INFO green, WARNING yellow, ERROR red) and the less useful fields hidden unless you pass `--extra`. Lines that aren't JSON are printed unchanged, and multi-line messages such as tracebacks keep their line breaks. It understands the usual field names (`timestamp`/`time`/`ts`, `level`/`levelname`/`severity`, `logger`/`name`, `message`/`msg`):
+
+```text
+$ dlog -j --tail 3 api-web-1
+2026-11-28T22:15:15.470978Z INFO  app.auth: login accepted
+2026-11-28T22:15:15.856802Z INFO  uvicorn.error: Application startup complete.
+2026-11-28T22:15:15.858597Z INFO  uvicorn.error: Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+
+$ dlog --level error api-web-1
+2026-11-26T19:13:27.322934Z ERROR strawberry.execution: Query cost 106500 exceeds maximum allowed 100000.
+```
+
+Without `-f` the output goes to `less` (`q` to quit, `/` to search), and short output is printed directly. The formatter is [`config/dlog.jq`](config/dlog.jq), installed to `~/.config/my-terminal/dlog.jq`, and it also works on its own: `jq -Rr --arg level '' --arg extra 0 --arg color 1 -f ~/.config/my-terminal/dlog.jq some.log`.
 
 ### lazydocker (`lzd`)
 
@@ -772,6 +849,32 @@ X
 ```
 
 > Your own `~/.gitconfig` settings win. If one of those keys is already set to something else (e.g. `core.pager = less`), the script leaves it, warns, and tells you the command to switch. It backs up `~/.gitconfig` before changing anything.
+
+### Typing: suggestions and coloring
+
+- **Suggestions (zsh-autosuggestions)**: as you type, the rest of a matching command from your history appears **in gray** after the cursor.
+  - `→` or `End`: accept the whole suggestion
+  - `Ctrl+→`: accept just the next word
+  - Keep typing to ignore it
+- **Coloring (zsh-syntax-highlighting)**: the command turns **green** if it exists and **red** if it doesn't (a typo like `gti`), *before* you press Enter. Strings, paths and options get their own colors.
+
+```text
+$ echo ho▌la-mundo        ← "la-mundo" in gray: you ran `echo hola-mundo` before; → accepts it
+$ gti status             ← "gti" in red: no such command
+```
+
+If the gray suggestion is hard to see with your terminal's theme, add `ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=244'` (a lighter gray) to `~/.zshrc` **above** the managed block.
+
+### Disk space: `duf` and `ncdu`
+
+```bash
+duf              # every mounted disk: size, used, free, % as a colored table
+duf /home        # just the filesystem that contains /home
+ncdu ~           # walk your home folder sorted by size: ↑↓ move, → enter, ← back, d delete, q quit
+ncdu -x /        # whole root filesystem without crossing into other mounts
+```
+
+`df` and `du` are untouched (no aliases), just like `cat`. On **WSL**, `ncdu ~` is the quickest way to find what's bloating the virtual disk.
 
 ### zsh basics included
 
@@ -900,7 +1003,9 @@ for k in core.pager interactive.diffFilter delta.navigate delta.line-numbers mer
   git config --global --unset "$k"                                  # git back to its default pager
 done                                                              # (or restore ~/.gitconfig.bak.<timestamp>)
 rm ~/.config/lazygit/config.yml                                   # lazygit back to git's plain diff
-sudo dnf remove bat eza fzf ripgrep fd-find zoxide git-delta lazygit   # Fedora (or: sudo apt remove ...)
+sudo dnf remove bat eza fzf ripgrep fd-find zoxide git-delta lazygit \
+  zsh-autosuggestions zsh-syntax-highlighting jq duf ncdu       # Fedora (or: sudo apt remove ...)
+rm -r ~/.config/my-terminal                                       # dlog's formatter
 ```
 
 ---
